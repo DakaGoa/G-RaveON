@@ -31,11 +31,12 @@ jobs:
           version: latest
       - id: pages
         uses: actions/configure-pages@v5
-      # Start from the live feed so unchanged events skip their detail calls.
-      - name: Fetch previous feed
-        run: curl -fsSL "${{ steps.pages.outputs.base_url }}/events.json" -o ui/public/events.json || true
+      # Start from the committed feed plus the live one: unchanged events skip their detail calls, and
+      # sources that refuse cloud servers (urbanbug, onlyclubbing) keep their last scanned events.
+      - name: Fetch live feed
+        run: curl -fsSL "${{ steps.pages.outputs.base_url }}/events.json" -o "$RUNNER_TEMP/live.json" || true
       - name: Scan
-        run: cargo run --release -p rave-core --features scan --bin scan -- ui/public/events.json
+        run: cargo run --release -p rave-core --features scan --bin scan -- ui/public/events.json "$RUNNER_TEMP/live.json"
         env:
           TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
           SKIDDLE_API_KEY: ${{ secrets.SKIDDLE_API_KEY }}
