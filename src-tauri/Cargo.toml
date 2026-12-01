@@ -1,0 +1,25 @@
+[package]
+name = "g-raveon"
+version = "0.1.0"
+edition = "2021"
+description = "G-RaveON - electronic music parties and festivals"
+
+[lib]
+name = "g_raveon_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rave-core = { path = "../core", features = ["scan"] }
+tokio = { version = "1", features = ["time"] }
+chrono = "0.4"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+time = "0.3"

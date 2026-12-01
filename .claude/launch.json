@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "trunk",
+      "runtimeArgs": ["serve", "--port", "1420"],
+      "cwd": "ui",
+      "port": 1420
+    },
+    {
+      "name": "dist",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "1430", "--directory", "ui/dist"],
+      "port": 1430
+    }
+  ]
+}

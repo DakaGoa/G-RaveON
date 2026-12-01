@@ -1,0 +1,23 @@
+[package]
+name = "rave-core"
+version = "0.1.0"
+edition = "2021"
+description = "G-RaveON shared event model, genre rules and internet scanner"
+
+[features]
+# Native-only internet scanner (used by the apps and the 12h CI job). The UI uses the model only.
+scan = ["dep:reqwest", "dep:futures", "dep:chrono", "dep:chrono-tz", "dep:tokio", "dep:unicode-normalization"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+futures = { version = "0.3", optional = true }
+chrono = { version = "0.4", optional = true }
+chrono-tz = { version = "0.10", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"], optional = true }
+unicode-normalization = { version = "0.1", optional = true }
+
+[[bin]]
+name = "scan"
+required-features = ["scan"]
