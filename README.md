@@ -7,6 +7,24 @@ Find techno, house, trance and psytrance parties and festivals worldwide. One Ru
 
 Two tabs, **Parties** and **Festivals**, can be filtered by date, genre (Hard Techno, Melodic Techno, Afro House, Deep House, Progressive House, Goa Trance, Forest Psy, Dark Psy and more) and country. **My calendar** holds the events you save, each with its own reminder.
 
+## Features
+
+- Search by event, artist, club or city (accents ignored); filters for dates, weekdays, free entry, genre and country; save or reset filters
+- List or map view (OpenStreetMap), sort by soonest or nearest
+- Event pages with flyer, line-up, weather forecast, Google map, share, add to Google Calendar / .ics
+- Follow artists and save searches as alerts; new matches raise a notification after each scan
+- Accounts (optional): calendar, follows and alerts sync across devices, "people going" counts, shareable public calendar
+- Organisers submit events; the admin approves them in the account dialog, and approved events join the next scan
+- Installable website that works offline (PWA)
+
+## Accounts backend (Supabase)
+
+Project `g-raveon` (Frankfurt, free tier). Every table uses row-level security; contact details of
+submitters are never readable by the public, and approving submissions is admin-only. One-time setup in the
+Supabase dashboard (Authentication → URL Configuration): set **Site URL** to the website address so
+confirmation emails link back to it. Make an account admin with
+`update public.profiles set is_admin = true where id = '<user id>';`.
+
 ## How it works
 
 | Part | Where | What it does |

@@ -1,0 +1,234 @@
+//! The in-app event page: flyer, details, line-up (tap to follow), weather, map, share and calendar export.
+use crate::{alerts, bridge, cloud, ctx, day, ExtLink, SaveButton, SOURCES};
+use crate::{family_of, fam_of, fmt_day, when_full};
+use leptos::{html, prelude::*, task::spawn_local};
+use rave_core::Event;
+
+/// Calendar times: "YYYYMMDDTHHMMSSZ" for the start and end of the event.
+fn utc_range(e: &Event) -> Option<(String, String)> {
+    let start = bridge::epoch_ms(&e.start_utc);
+    if start.is_nan() {
+        return None;
+    }
+    // Duration from the venue's wall clock; parties without an end get 6 hours.
+    let wall = |t: &str| bridge::epoch_ms(&format!("{t}:00Z"));
+    let dur = e.end.as_deref().map(|end| wall(end) - wall(&e.start)).filter(|d| d.is_finite() && *d > 0.0).unwrap_or(6.0 * 3_600_000.0);
+    let stamp = |ms: f64| bridge::iso(ms).replace(['-', ':'], "").split('.').next().unwrap_or_default().to_string() + "Z";
+    Some((stamp(start), stamp(start + dur)))
+}
+
+fn place_line(e: &Event) -> String {
+    [e.venue.as_str(), e.city.as_str(), e.country.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+pub fn google_calendar_url(e: &Event) -> Option<String> {
+    let (a, b) = utc_range(e)?;
+    Some(format!(
+        "https://calendar.google.com/calendar/render?action=TEMPLATE&text={}&dates={a}/{b}&details={}&location={}",
+        bridge::encode(&e.title),
+        bridge::encode(&format!("{}\n{}", bridge::site_url() + &bridge::event_href(&e.id), e.url)),
+        bridge::encode(&place_line(e))
+    ))
+}
+
+/// An .ics file (as a data: link) for one or many events; any calendar app imports it.
+pub fn ics_href(events: &[Event]) -> String {
+    let esc = |s: &str| s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace('\n', "\\n");
+    let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//G-RaveON//EN\r\nCALSCALE:GREGORIAN\r\n");
+    let now = bridge::iso(bridge::now_ms()).replace(['-', ':'], "").split('.').next().unwrap_or_default().to_string() + "Z";
+    for e in events {
+        let Some((a, b)) = utc_range(e) else { continue };
+        let link = bridge::site_url() + &bridge::event_href(&e.id);
+        out.push_str(&format!(
+            "BEGIN:VEVENT\r\nUID:{}@g-raveon\r\nDTSTAMP:{now}\r\nDTSTART:{a}\r\nDTEND:{b}\r\nSUMMARY:{}\r\nLOCATION:{}\r\nDESCRIPTION:{}\r\nURL:{link}\r\nEND:VEVENT\r\n",
+            esc(&e.id),
+            esc(&e.title),
+            esc(&place_line(e)),
+            esc(&format!("{link}\n{}", e.url)),
+        ));
+    }
+    out.push_str("END:VCALENDAR\r\n");
+    format!("data:text/calendar;charset=utf-8,{}", bridge::encode(&out))
+}
+
+/// Open-Meteo forecast for each event day within the next 15 days: (day, summary).
+async fn forecast(e: &Event) -> Vec<(String, String)> {
+    let (Some(lat), Some(lon)) = (e.lat, e.lon) else { return Vec::new() };
+    let first = day(&e.start).to_string();
+    let today = bridge::today();
+    let horizon = bridge::day_offset(15);
+    let last_day = e.end.as_deref().map(day).unwrap_or(&first).to_string();
+    let start = first.as_str().max(today.as_str()).to_string();
+    let end = last_day.min(horizon.clone()).min(bridge::day_offset_from(&start, 3));
+    if start > horizon || end < start {
+        return Vec::new();
+    }
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.3}&longitude={lon:.3}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&start_date={start}&end_date={end}"
+    );
+    let Ok((200, text)) = bridge::http("GET", &url, &[], None).await else { return Vec::new() };
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let d = &v["daily"];
+    let days = d["time"].as_array().cloned().unwrap_or_default();
+    days.iter()
+        .enumerate()
+        .filter_map(|(i, t)| {
+            let code = d["weather_code"][i].as_i64()?;
+            let (hi, lo) = (d["temperature_2m_max"][i].as_f64()?, d["temperature_2m_min"][i].as_f64()?);
+            let rain = d["precipitation_probability_max"][i].as_i64().unwrap_or(0);
+            let (icon, label) = match code {
+                0 => ("☀", "Clear"),
+                1..=3 => ("⛅", "Partly cloudy"),
+                45 | 48 => ("🌫", "Fog"),
+                51..=57 => ("🌦", "Drizzle"),
+                61..=67 | 80..=82 => ("🌧", "Rain"),
+                71..=77 | 85 | 86 => ("❄", "Snow"),
+                95..=99 => ("⛈", "Thunderstorms"),
+                _ => ("☁", "Cloudy"),
+            };
+            Some((fmt_day(t.as_str()?), format!("{icon} {label}, {hi:.0}° / {lo:.0}°, rain {rain}%")))
+        })
+        .collect()
+}
+
+#[component]
+pub fn EventSheet(event: Event) -> impl IntoView {
+    let ctx = ctx();
+    let close_btn = NodeRef::<html::Button>::new();
+    Effect::new(move |_| {
+        if let Some(b) = close_btn.get() {
+            let _ = b.focus();
+        }
+    });
+    let weather = RwSignal::new(Vec::<(String, String)>::new());
+    let going = RwSignal::new(0u64);
+    {
+        let e = event.clone();
+        spawn_local(async move {
+            weather.set(forecast(&e).await);
+            going.set(cloud::going(std::slice::from_ref(&e.id)).await.get(&e.id).copied().unwrap_or(0));
+        });
+    }
+    let query = bridge::encode(&event.map_query());
+    let embed = format!("https://maps.google.com/maps?q={query}&z=14&output=embed");
+    let full_map = format!("https://www.google.com/maps/search/?api=1&query={query}");
+    let source = SOURCES.iter().find(|(id, _)| *id == event.source).map_or(event.source.as_str(), |(_, n)| n);
+    let place_text = place_line(&event);
+    let artists = alerts::artists_in(&event.lineup);
+    let share = {
+        let (title, link) = (event.title.clone(), bridge::site_url() + &bridge::event_href(&event.id));
+        move |_| {
+            let (title, link) = (title.clone(), link.clone());
+            spawn_local(async move {
+                if let Some(msg) = bridge::share(&title, &link).await {
+                    ctx.toast.set(Some(msg.into()));
+                }
+            })
+        }
+    };
+    let gcal = google_calendar_url(&event);
+    let ics = ics_href(std::slice::from_ref(&event));
+    let ics_name = format!("{}.ics", event.title.chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>().trim().replace(' ', "-"));
+    let e = event.clone();
+    view! {
+        <div class="sheet-backdrop" on:click=move |_| bridge::close_event()>
+            <article
+                class=format!("sheet f-{}", fam_of(&e))
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="sheet-title"
+                on:click=|ev| ev.stop_propagation()
+            >
+                <button class="icon close" aria-label="Close" node_ref=close_btn on:click=move |_| bridge::close_event()>"✕"</button>
+                <div class="sheet-top">
+                    <div class="poster" class:none={e.image.is_none()}>
+                        {e.image.clone().map(|src| {
+                            view! {
+                                <img class="poster-bg" src=src.clone() alt="" aria-hidden="true" />
+                                <img class="poster-img" src=src alt=format!("Flyer: {}", e.title) />
+                            }
+                        })}
+                    </div>
+                    <div class="sheet-info">
+                        <h2 id="sheet-title">{e.title.clone()}</h2>
+                        <p class="when">{when_full(&e)}</p>
+                        <p class="place">{place_text.clone()}</p>
+                        <ul class="tags" aria-label="Genres">
+                            {e.genres
+                                .iter()
+                                .map(|g| {
+                                    let class = format!("tag f-{}", family_of(g).to_lowercase());
+                                    view! { <li class=class>{g.clone()}</li> }
+                                })
+                                .collect_view()}
+                        </ul>
+                        {(!e.fee.is_empty()).then(|| view! { <p class="fee">"Entry: " {e.fee.clone()}</p> })}
+                        <Show when=move || { going.get() > 0 }>
+                            <p class="going">{move || format!("{} {} going", going.get(), if going.get() == 1 { "person" } else { "people" })}</p>
+                        </Show>
+                        <div class="actions">
+                            <SaveButton event=event.clone() saved=ctx.saved />
+                            <button class="ghost" on:click=share>"Share"</button>
+                            <ExtLink url=e.url.clone() label=format!("Open on {source}") />
+                        </div>
+                        <div class="actions add-cal">
+                            {gcal.map(|u| view! { <ExtLink url=u label="Add to Google Calendar" /> })}
+                            <a class="link" href=ics download=ics_name>"Download .ics"</a>
+                        </div>
+                    </div>
+                </div>
+                <Show when=move || !weather.with(Vec::is_empty)>
+                    <section class="weather">
+                        <h3>"Weather"</h3>
+                        <ul>
+                            {move || weather.get().into_iter().map(|(d, w)| view! { <li><span>{d}</span>{w}</li> }).collect_view()}
+                        </ul>
+                    </section>
+                </Show>
+                {(!e.lineup.is_empty()).then(|| {
+                    if artists.is_empty() {
+                        view! { <section><h3>"Line-up"</h3><p class="pre">{e.lineup.clone()}</p></section> }.into_any()
+                    } else {
+                        view! {
+                            <section>
+                                <h3>"Line-up"</h3>
+                                <p class="hint">"Tap an artist to follow them and get alerts when they're booked."</p>
+                                <div class="family">
+                                    {artists.into_iter().map(|a| view! { <FollowChip artist=a /> }).collect_view()}
+                                </div>
+                            </section>
+                        }.into_any()
+                    }
+                })}
+                {(!e.info.is_empty()).then(|| view! {
+                    <section>
+                        <h3>"About"</h3>
+                        <p class="pre">{e.info.clone()}</p>
+                    </section>
+                })}
+                <section class="map">
+                    <h3>"Location"</h3>
+                    <iframe src=embed title=format!("Map: {place_text}") referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+                    <ExtLink url=full_map label="Open in Google Maps" class="button" />
+                </section>
+            </article>
+        </div>
+    }
+}
+
+#[component]
+fn FollowChip(artist: String) -> impl IntoView {
+    let ctx = ctx();
+    let a = artist.clone();
+    let on = Signal::derive(move || alerts::is_following(ctx, &a));
+    let toggle = {
+        let a = artist.clone();
+        move |_| if on.get_untracked() { alerts::unfollow(ctx, &a) } else { alerts::follow(ctx, &a) }
+    };
+    view! {
+        <button class="chip f-techno artist" aria-pressed=move || on.get().to_string() on:click=toggle>
+            {move || if on.get() { "✓ " } else { "+ " }}
+            {artist.clone()}
+        </button>
+    }
+}

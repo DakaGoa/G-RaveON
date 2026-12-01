@@ -32,6 +32,9 @@ async fn main() {
                 prev.skipped.push(k);
             }
         }
+        for (town, coord) in extra.places {
+            prev.places.entry(town).or_insert(coord);
+        }
     }
     let (tm, sk) = (std::env::var("TICKETMASTER_API_KEY").ok(), std::env::var("SKIDDLE_API_KEY").ok());
     let feed = scan(&prev, Keys { ticketmaster: tm.as_deref(), skiddle: sk.as_deref() }).await;

@@ -60,7 +60,14 @@ pub struct Feed {
     /// "url|lastmod" of crawled pages that held no upcoming electronic event, so they aren't refetched.
     #[serde(default)]
     pub skipped: Vec<String>,
+    /// Geocoded towns: "city, country" (lowercase) -> [lat, lon], or null when not found.
+    #[serde(default)]
+    pub places: std::collections::BTreeMap<String, Option<[f64; 2]>>,
 }
+
+/// Supabase project behind accounts and organiser submissions (the publishable key is public by design).
+pub const SUPABASE_URL: &str = "https://iiauliygwkilczhawhjb.supabase.co";
+pub const SUPABASE_KEY: &str = "sb_publishable_0B6bwy1JTxVERdCm4BeEPQ_v-ecW6QX";
 
 /// Genre tags that mark a concert / non-electronic event.
 const NOT_ELECTRONIC: &[&str] = &[

@@ -176,6 +176,13 @@ pub fn day_offset(n: u32) -> String {
     date_string(&d)
 }
 
+/// The date `n` days after `date` ("YYYY-MM-DD").
+pub fn day_offset_from(date: &str, n: u32) -> String {
+    let d = js_sys::Date::new(&JsValue::from_str(&format!("{date}T12:00:00")));
+    d.set_date(d.get_date() + n);
+    date_string(&d)
+}
+
 pub fn today() -> String {
     day_offset(0)
 }
@@ -204,14 +211,43 @@ thread_local! {
 
 /// Event id from a `#event=<id>` link (shareable on the website).
 pub fn hash_event() -> Option<String> {
-    let hash = window().location().hash().ok()?;
-    let id = hash.strip_prefix("#event=")?;
-    let id: String = js_sys::decode_uri_component(id).ok()?.into();
-    if id.is_empty() {
+    let id = hash_param("event").filter(|id| !id.is_empty());
+    if id.is_none() {
         OPENED_HERE.with(|o| o.set(false));
-        return None;
     }
-    Some(id)
+    id
+}
+
+/// A `key=value` from the URL fragment (`#event=…`, `#calendar=…`, or the sign-in redirect's tokens).
+pub fn hash_param(key: &str) -> Option<String> {
+    let hash = window().location().hash().ok()?;
+    hash.trim_start_matches('#').split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == key).then(|| js_sys::decode_uri_component(v).ok().map(String::from)).flatten()
+    })
+}
+
+/// Closes whatever the fragment opened (a shared calendar).
+pub fn clear_and_close() {
+    let _ = window().location().set_hash("");
+}
+
+/// Drops the fragment from the address bar without adding a history step.
+pub fn clear_hash() {
+    let loc = window().location();
+    let path = format!("{}{}", loc.pathname().unwrap_or_default(), loc.search().unwrap_or_default());
+    if let Ok(h) = window().history() {
+        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+}
+
+/// Public address of the website (links shared from the apps point there too).
+pub fn site_url() -> String {
+    if is_app() {
+        return "https://dakagoa.github.io/G-RaveON/".into();
+    }
+    let loc = window().location();
+    format!("{}{}", loc.origin().unwrap_or_default(), loc.pathname().unwrap_or_default())
 }
 
 pub fn event_href(id: &str) -> String {
@@ -270,6 +306,171 @@ pub fn apply_theme(theme: &str) {
     if let Ok(Some(meta)) = doc.query_selector("meta[name=theme-color]") {
         let _ = meta.set_attribute("content", if theme == "dark" { "#000000" } else { "#0d0524" });
     }
+}
+
+fn js_err(e: JsValue) -> String {
+    e.as_string().unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// One HTTP request; Err only when the network itself failed (no answer at all).
+pub async fn http(method: &str, url: &str, headers: &[(&str, String)], body: Option<&str>) -> Result<(u16, String), String> {
+    let init = web_sys::RequestInit::new();
+    init.set_method(method);
+    let h = web_sys::Headers::new().map_err(js_err)?;
+    for (k, v) in headers {
+        h.set(k, v).map_err(js_err)?;
+    }
+    init.set_headers(&h);
+    if let Some(b) = body {
+        init.set_body(&JsValue::from_str(b));
+    }
+    let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js_err)?;
+    let resp: web_sys::Response =
+        JsFuture::from(window().fetch_with_request(&req)).await.map_err(js_err)?.dyn_into().map_err(js_err)?;
+    let text = JsFuture::from(resp.text().map_err(js_err)?).await.map_err(js_err)?.as_string().unwrap_or_default();
+    Ok((resp.status(), text))
+}
+
+fn call_method(target: &JsValue, name: &str, args: &[&JsValue]) -> Option<JsValue> {
+    let f = js_sys::Reflect::get(target, &name.into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
+    let args: js_sys::Array = args.iter().copied().collect();
+    f.apply(target, &args).ok()
+}
+
+/// Native share sheet where there is one, else copies the link. Returns what to tell the person.
+pub async fn share(title: &str, url: &str) -> Option<&'static str> {
+    let nav: JsValue = window().navigator().into();
+    let data = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&data, &"title".into(), &title.into());
+    let _ = js_sys::Reflect::set(&data, &"url".into(), &url.into());
+    if let Some(p) = call_method(&nav, "share", &[&data]).and_then(|p| p.dyn_into::<js_sys::Promise>().ok()) {
+        return JsFuture::from(p).await.ok().map(|_| "Shared"); // dismissing the sheet is not an error worth showing
+    }
+    copy_text(url).await.then_some("Link copied")
+}
+
+pub async fn copy_text(text: &str) -> bool {
+    let nav: JsValue = window().navigator().into();
+    let Ok(clipboard) = js_sys::Reflect::get(&nav, &"clipboard".into()) else { return false };
+    match call_method(&clipboard, "writeText", &[&text.into()]).and_then(|p| p.dyn_into::<js_sys::Promise>().ok()) {
+        Some(p) => JsFuture::from(p).await.is_ok(),
+        None => false,
+    }
+}
+
+/// The device's position (asks for permission); None when refused or unavailable.
+pub async fn locate() -> Option<(f64, f64)> {
+    let nav: JsValue = window().navigator().into();
+    let geo = js_sys::Reflect::get(&nav, &"geolocation".into()).ok().filter(|g| !g.is_undefined())?;
+    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+        let opts = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&opts, &"timeout".into(), &15_000.into());
+        let _ = call_method(&geo, "getCurrentPosition", &[&resolve, &reject, &opts]);
+    });
+    let pos = JsFuture::from(promise).await.ok()?;
+    let coords = js_sys::Reflect::get(&pos, &"coords".into()).ok()?;
+    let get = |k: &str| js_sys::Reflect::get(&coords, &k.into()).ok().and_then(|v| v.as_f64());
+    get("latitude").zip(get("longitude"))
+}
+
+/// Asks once for permission to show alerts (website); the apps ask natively when scheduling.
+pub async fn ask_notification_permission() {
+    if is_app() || !js_sys::Reflect::has(&window(), &"Notification".into()).unwrap_or(false) {
+        return;
+    }
+    if Notification::permission() == NotificationPermission::Default {
+        if let Ok(p) = Notification::request_permission() {
+            let _ = JsFuture::from(p).await;
+        }
+    }
+}
+
+pub fn notify(title: &str, body: &str) {
+    if is_app() {
+        let args = json!({ "options": { "title": title, "body": body } });
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = invoke::<serde_json::Value>("plugin:notification|notify", args).await {
+                warn(&e);
+            }
+        });
+    } else if js_sys::Reflect::has(&window(), &"Notification".into()).unwrap_or(false)
+        && Notification::permission() == NotificationPermission::Granted
+    {
+        let opts = NotificationOptions::new();
+        opts.set_body(body);
+        let _ = Notification::new_with_options(title, &opts);
+    }
+}
+
+/// Loads a script once (used for the map library, which only the map view needs).
+pub async fn load_script(src: &str, global: &str) -> bool {
+    if js_sys::Reflect::has(&window(), &global.into()).unwrap_or(false) {
+        return true;
+    }
+    let Some(doc) = window().document() else { return false };
+    let Ok(el) = doc.create_element("script") else { return false };
+    let _ = el.set_attribute("src", src);
+    let promise = js_sys::Promise::new(&mut |resolve, reject| {
+        let _ = js_sys::Reflect::set(&el, &"onload".into(), &resolve);
+        let _ = js_sys::Reflect::set(&el, &"onerror".into(), &reject);
+    });
+    let Some(body) = doc.body() else { return false };
+    if body.append_child(&el).is_err() {
+        return false;
+    }
+    JsFuture::from(promise).await.is_ok()
+}
+
+/// Makes the website installable and usable offline.
+pub fn register_service_worker() {
+    if is_app() {
+        return;
+    }
+    let nav: JsValue = window().navigator().into();
+    if let Ok(sw) = js_sys::Reflect::get(&nav, &"serviceWorker".into()) {
+        if !sw.is_undefined() {
+            let _ = call_method(&sw, "register", &[&"sw.js".into()]);
+        }
+    }
+}
+
+thread_local! {
+    static INSTALL_PROMPT: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+}
+
+/// Calls `f` when the browser offers to install the site as an app.
+pub fn on_install_available(f: impl Fn() + 'static) {
+    if is_app() {
+        return;
+    }
+    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+        e.prevent_default();
+        INSTALL_PROMPT.with(|p| *p.borrow_mut() = Some(e.into()));
+        f();
+    });
+    let _ = window().add_event_listener_with_callback("beforeinstallprompt", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
+pub fn install() {
+    if let Some(prompt) = INSTALL_PROMPT.with(|p| p.borrow_mut().take()) {
+        let _ = call_method(&prompt, "prompt", &[]);
+    }
+}
+
+pub fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+/// Wall time "YYYY-MM-DDTHH:MM" read as this device's local time -> RFC 3339 UTC.
+pub fn local_to_utc(wall: &str) -> Option<String> {
+    let ms = js_sys::Date::new(&JsValue::from_str(wall)).get_time();
+    (!ms.is_nan()).then(|| iso(ms))
+}
+
+pub fn after(ms: i32, f: impl FnOnce() + 'static) {
+    let cb = Closure::once_into_js(f);
+    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms);
 }
 
 pub fn reduced_motion() -> bool {

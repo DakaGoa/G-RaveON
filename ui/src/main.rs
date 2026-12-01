@@ -1,10 +1,18 @@
+mod account;
+mod alerts;
 mod bridge;
+mod cloud;
 mod mandala;
+mod map;
+mod sheet;
 
 use leptos::{ev, prelude::*, task::spawn_local};
 use rave_core::{days_in_month, family_of, weekday, Event, Feed, Kind, FAMILIES, GENRES};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::{BTreeSet, HashMap},
+    str::FromStr,
+};
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTHS_LONG: [&str; 12] = [
@@ -20,7 +28,8 @@ const REMIND: [(u32, &str, &str); 5] = [
     (168, "1 week before", "starts in 1 week"),
 ];
 /// (source id, name shown to people)
-const SOURCES: [(&str, &str); 6] = [
+const SOURCES: [(&str, &str); 7] = [
+    ("community", "G-RaveON (organiser submitted)"),
     ("goabase", "goabase.net"),
     ("festivalabroad", "Festival Abroad"),
     ("onlyclubbing", "Only Clubbing"),
@@ -35,6 +44,14 @@ enum Tab {
     Parties,
     Festivals,
     Calendar,
+    Alerts,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dialog {
+    None,
+    Account,
+    Submit,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -43,44 +60,90 @@ struct Saved {
     remind_h: u32,
 }
 
-#[derive(Clone, Copy)]
-struct Filters {
-    from: RwSignal<String>,
-    to: RwSignal<String>,
-    country: RwSignal<String>,
-    genres: RwSignal<Vec<String>>,
-}
-
-/// The filter values "Save filters" remembers on this device.
+/// The filter values "Save filters" and alerts remember.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+#[serde(default)]
 struct FilterSet {
+    q: String,
     from: String,
     to: String,
     country: String,
     genres: Vec<String>,
+    free: bool,
+    /// Weekdays the event starts on, 0 = Sunday.
+    days: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct Filters {
+    q: RwSignal<String>,
+    from: RwSignal<String>,
+    to: RwSignal<String>,
+    country: RwSignal<String>,
+    genres: RwSignal<Vec<String>>,
+    free: RwSignal<bool>,
+    days: RwSignal<Vec<u8>>,
 }
 
 impl Filters {
     fn new(f: FilterSet) -> Self {
         Self {
+            q: RwSignal::new(f.q),
             from: RwSignal::new(f.from),
             to: RwSignal::new(f.to),
             country: RwSignal::new(f.country),
             genres: RwSignal::new(f.genres),
+            free: RwSignal::new(f.free),
+            days: RwSignal::new(f.days),
         }
     }
 
     /// Current values (tracked, so closures using it re-run on change).
     fn values(self) -> FilterSet {
-        FilterSet { from: self.from.get(), to: self.to.get(), country: self.country.get(), genres: self.genres.get() }
+        FilterSet {
+            q: self.q.get(),
+            from: self.from.get(),
+            to: self.to.get(),
+            country: self.country.get(),
+            genres: self.genres.get(),
+            free: self.free.get(),
+            days: self.days.get(),
+        }
     }
 
     fn set(self, f: FilterSet) {
+        self.q.set(f.q);
         self.from.set(f.from);
         self.to.set(f.to);
         self.country.set(f.country);
         self.genres.set(f.genres);
+        self.free.set(f.free);
+        self.days.set(f.days);
     }
+}
+
+/// App-wide state, shared through context.
+#[derive(Clone, Copy)]
+struct Ctx {
+    feed: RwSignal<Option<Feed>>,
+    saved: RwSignal<Vec<Saved>>,
+    follows: RwSignal<Vec<String>>,
+    searches: RwSignal<Vec<alerts::Search>>,
+    alerts_seen: RwSignal<BTreeSet<String>>,
+    session: RwSignal<Option<cloud::Session>>,
+    tab: RwSignal<Tab>,
+    dialog: RwSignal<Dialog>,
+    filters: Filters,
+    stored: RwSignal<Option<FilterSet>>,
+    /// The device's position once the person asked for "near me".
+    here: RwSignal<Option<(f64, f64)>>,
+    /// Events from a shared calendar, so their pages open too.
+    extra: RwSignal<Vec<Event>>,
+    toast: RwSignal<Option<String>>,
+}
+
+fn ctx() -> Ctx {
+    expect_context::<Ctx>()
 }
 
 fn main() {
@@ -90,10 +153,6 @@ fn main() {
 
 #[component]
 fn App() -> impl IntoView {
-    let feed = RwSignal::new(None::<Feed>);
-    let saved = RwSignal::new(bridge::load_saved::<Vec<Saved>>().unwrap_or_default());
-    let tab = RwSignal::new(Tab::Parties);
-    let theme = RwSignal::new(bridge::load_theme());
     let stored = RwSignal::new(bridge::load_json::<FilterSet>(bridge::FILTERS_KEY).map(|mut f| {
         // A saved date range that has passed would hide everything; keep the rest of the filters.
         if !f.to.is_empty() && f.to < bridge::today() {
@@ -102,13 +161,37 @@ fn App() -> impl IntoView {
         }
         f
     }));
-    let filters = Filters::new(stored.get_untracked().unwrap_or_default());
+    let ctx = Ctx {
+        feed: RwSignal::new(None),
+        saved: RwSignal::new(bridge::load_saved::<Vec<Saved>>().unwrap_or_default()),
+        follows: RwSignal::new(bridge::load_json(alerts::FOLLOWS_KEY).unwrap_or_default()),
+        searches: RwSignal::new(bridge::load_json(alerts::SEARCHES_KEY).unwrap_or_default()),
+        alerts_seen: RwSignal::new(alerts::load_seen()),
+        session: RwSignal::new(cloud::load_session()),
+        tab: RwSignal::new(Tab::Parties),
+        dialog: RwSignal::new(Dialog::None),
+        filters: Filters::new(stored.get_untracked().unwrap_or_default()),
+        stored,
+        here: RwSignal::new(None),
+        extra: RwSignal::new(Vec::new()),
+        toast: RwSignal::new(None),
+    };
+    provide_context(ctx);
+    let feed = ctx.feed;
+    let saved = ctx.saved;
+    let theme = RwSignal::new(bridge::load_theme());
 
     let reload = move || spawn_local(async move { feed.set(Some(bridge::load_feed().await)) });
     reload();
     bridge::on_feed_updated(reload);
+    bridge::register_service_worker();
+    spawn_local(cloud::finish_redirect_sign_in(ctx));
+    cloud::install_sync(ctx);
+    alerts::install_notifier(ctx);
 
     Effect::new(move |_| bridge::apply_theme(&theme.get()));
+    Effect::new(move |_| ctx.follows.with(|f| bridge::store_json(alerts::FOLLOWS_KEY, f)));
+    Effect::new(move |_| ctx.searches.with(|s| bridge::store_json(alerts::SEARCHES_KEY, s)));
 
     // Persist the calendar and (re)schedule its reminders; also runs once at start-up.
     Effect::new(move |_| {
@@ -117,20 +200,46 @@ fn App() -> impl IntoView {
         spawn_local(bridge::sync_reminders(list.iter().filter_map(reminder_for).collect()));
     });
 
-    // The open event lives in the URL (#event=<id>), so links are shareable and Back closes it.
+    // Toasts disappear by themselves.
+    Effect::new(move |_| {
+        if let Some(msg) = ctx.toast.get() {
+            bridge::after(4500, move || {
+                if ctx.toast.get_untracked().as_deref() == Some(msg.as_str()) {
+                    ctx.toast.set(None);
+                }
+            });
+        }
+    });
+
+    // The open event / shared calendar live in the URL (#event=…, #calendar=…): shareable, and Back closes.
     let open_id = RwSignal::new(bridge::hash_event());
-    let _ = window_event_listener(ev::hashchange, move |_| open_id.set(bridge::hash_event()));
+    let calendar_id = RwSignal::new(bridge::hash_param("calendar"));
+    let _ = window_event_listener(ev::hashchange, move |_| {
+        open_id.set(bridge::hash_event());
+        calendar_id.set(bridge::hash_param("calendar"));
+    });
     let _ = window_event_listener(ev::keydown, move |e| {
-        if e.key() == "Escape" && open_id.with_untracked(Option::is_some) {
+        if e.key() != "Escape" {
+            return;
+        }
+        if open_id.with_untracked(Option::is_some) {
             bridge::close_event();
+        } else if ctx.dialog.get_untracked() != Dialog::None {
+            ctx.dialog.set(Dialog::None);
+        } else if calendar_id.with_untracked(Option::is_some) {
+            bridge::clear_and_close();
         }
     });
     let open_event = Memo::new(move |_| {
         let id = open_id.get()?;
         feed.with(|f| f.as_ref().and_then(|f| f.events.iter().find(|e| e.id == id).cloned()))
             .or_else(|| saved.with(|s| s.iter().find(|x| x.event.id == id).map(|x| x.event.clone())))
+            .or_else(|| ctx.extra.with(|x| x.iter().find(|e| e.id == id).cloned()))
     });
-    Effect::new(move |_| bridge::lock_scroll(open_event.with(Option::is_some)));
+    Effect::new(move |_| {
+        let open = open_event.with(Option::is_some) || ctx.dialog.get() != Dialog::None || calendar_id.with(Option::is_some);
+        bridge::lock_scroll(open)
+    });
 
     let today = bridge::today();
     let count = move |k: Kind| {
@@ -142,6 +251,7 @@ fn App() -> impl IntoView {
     });
     let festivals = Signal::derive(move || count(Kind::Festival));
     let saved_n = Signal::derive(move || saved.with(Vec::len));
+    let alerts_new = alerts::unseen_count(ctx);
     let credits = move || {
         feed.with(|f| {
             let used: Vec<&str> = SOURCES
@@ -158,30 +268,45 @@ fn App() -> impl IntoView {
     };
 
     view! {
-        <Hero feed=feed theme=theme />
+        <Hero theme=theme />
         <nav class="tabs" role="tablist" aria-label="Sections">
-            <TabButton tab=tab me=Tab::Parties label="Parties" count=parties />
-            <TabButton tab=tab me=Tab::Festivals label="Festivals" count=festivals />
-            <TabButton tab=tab me=Tab::Calendar label="My calendar" count=saved_n />
+            <TabButton me=Tab::Parties label="Parties" count=parties />
+            <TabButton me=Tab::Festivals label="Festivals" count=festivals />
+            <TabButton me=Tab::Calendar label="Calendar" count=saved_n />
+            <TabButton me=Tab::Alerts label="Alerts" count=alerts_new />
         </nav>
         <main class="wrap">
-            {move || match tab.get() {
+            {move || match ctx.tab.get() {
                 Tab::Calendar => view! { <Calendar saved=saved /> }.into_any(),
+                Tab::Alerts => view! { <alerts::AlertsView /> }.into_any(),
                 t => {
                     let kind = if t == Tab::Festivals { Kind::Festival } else { Kind::Party };
-                    view! { <Browse feed=feed saved=saved kind=kind filters=filters stored=stored /> }.into_any()
+                    view! { <Browse kind=kind /> }.into_any()
                 }
             }}
         </main>
         <footer class="foot wrap">
             <p>"Event data from " {credits} ". Check the organiser's page before you travel."</p>
+            <p>
+                <button class="link as-button" on:click=move |_| ctx.dialog.set(Dialog::Submit)>"Organiser? Submit your event"</button>
+            </p>
         </footer>
-        {move || open_event.get().map(|e| view! { <EventSheet event=e saved=saved /> })}
+        {move || open_event.get().map(|e| view! { <sheet::EventSheet event=e /> })}
+        {move || calendar_id.get().map(|id| view! { <account::SharedCalendar user_id=id /> })}
+        {move || match ctx.dialog.get() {
+            Dialog::Account => Some(view! { <account::AccountDialog /> }.into_any()),
+            Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),
+            Dialog::None => None,
+        }}
+        <div class="toast" role="status" aria-live="polite" class:show=move || ctx.toast.with(Option::is_some)>
+            {move || ctx.toast.get()}
+        </div>
     }
 }
 
 #[component]
-fn TabButton(tab: RwSignal<Tab>, me: Tab, label: &'static str, count: Signal<usize>) -> impl IntoView {
+fn TabButton(me: Tab, label: &'static str, count: Signal<usize>) -> impl IntoView {
+    let tab = ctx().tab;
     view! {
         <button
             class="tab"
@@ -190,13 +315,21 @@ fn TabButton(tab: RwSignal<Tab>, me: Tab, label: &'static str, count: Signal<usi
             on:click=move |_| tab.set(me)
         >
             {label}
-            <span class="count">{count}</span>
+            <span
+                class="count"
+                class:total={matches!(me, Tab::Parties | Tab::Festivals)}
+                class:hot=move || { me == Tab::Alerts && count.get() > 0 }
+            >
+                {count}
+            </span>
         </button>
     }
 }
 
 #[component]
-fn Hero(feed: RwSignal<Option<Feed>>, theme: RwSignal<String>) -> impl IntoView {
+fn Hero(theme: RwSignal<String>) -> impl IntoView {
+    let ctx = ctx();
+    let feed = ctx.feed;
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     Effect::new(move |_| {
         if let Some(c) = canvas.get() {
@@ -213,6 +346,8 @@ fn Hero(feed: RwSignal<Option<Feed>>, theme: RwSignal<String>) -> impl IntoView 
             scanning.set(false);
         });
     };
+    let installable = RwSignal::new(false);
+    bridge::on_install_available(move || installable.set(true));
     let status = move || {
         feed.with(|f| match f {
             None => "Loading events…".to_string(),
@@ -220,26 +355,33 @@ fn Hero(feed: RwSignal<Option<Feed>>, theme: RwSignal<String>) -> impl IntoView 
             Some(f) => format!("Updated {}", ago(&f.scanned_at)),
         })
     };
+    let account_label = move || ctx.session.with(|s| if s.is_some() { "Account" } else { "Sign in" });
     view! {
         <header class="hero">
             <canvas node_ref=canvas aria-hidden="true"></canvas>
-            <div class="theme-switch" role="group" aria-label="Theme">
-                {[("uv", "UV"), ("dark", "Dark")]
-                    .into_iter()
-                    .map(|(value, label)| {
-                        view! {
-                            <button
-                                aria-pressed=move || (theme.get() == value).to_string()
-                                on:click=move |_| {
-                                    theme.set(value.to_string());
-                                    bridge::save_theme(value);
-                                }
-                            >
-                                {label}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
+            <div class="top-bar">
+                <Show when=move || installable.get()>
+                    <button class="pill" on:click=move |_| { bridge::install(); installable.set(false); }>"Install app"</button>
+                </Show>
+                <button class="pill" on:click=move |_| ctx.dialog.set(Dialog::Account)>{account_label}</button>
+                <div class="theme-switch" role="group" aria-label="Theme">
+                    {[("uv", "UV"), ("dark", "Dark")]
+                        .into_iter()
+                        .map(|(value, label)| {
+                            view! {
+                                <button
+                                    aria-pressed=move || (theme.get() == value).to_string()
+                                    on:click=move |_| {
+                                        theme.set(value.to_string());
+                                        bridge::save_theme(value);
+                                    }
+                                >
+                                    {label}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
             </div>
             <div class="hero-text">
                 <h1 class="logo">"G-RaveON"</h1>
@@ -258,16 +400,84 @@ fn Hero(feed: RwSignal<Option<Feed>>, theme: RwSignal<String>) -> impl IntoView 
     }
 }
 
+/// Event matches a filter set (shared by the lists and saved-search alerts).
+fn matches(e: &Event, f: &FilterSet) -> bool {
+    let c = f.country.trim().to_lowercase();
+    let q = fold(f.q.trim());
+    (f.from.is_empty() || day(e.end.as_deref().unwrap_or(&e.start)) >= f.from.as_str())
+        && (f.to.is_empty() || day(&e.start) <= f.to.as_str())
+        && (c.is_empty() || e.country.to_lowercase().contains(&c) || e.country_code.eq_ignore_ascii_case(&c))
+        && (f.genres.is_empty() || e.genres.iter().any(|x| f.genres.contains(x)))
+        && (!f.free || is_free(e))
+        && (f.days.is_empty() || f.days.contains(&(start_weekday(e) as u8)))
+        && (q.is_empty() || {
+            let hay = fold(&format!("{} {} {} {} {} {}", e.title, e.lineup, e.venue, e.city, e.country, e.genres.join(" ")));
+            q.split_whitespace().all(|w| hay.contains(w))
+        })
+}
+
+/// Free entry, as the price field says or as organisers write it in the title or description.
+/// Only whole phrases count, so "feel free" or "drug-free" don't.
+fn is_free(e: &Event) -> bool {
+    const FEE_WORDS: &[&str] = &["free", "frei", "gratis", "besplat", "slobodan", "kostenlos", "libre", "gratuit"];
+    const PHRASES: &[&str] = &[
+        "free entry", "free entrance", "free admission", "entry free", "entrance free", "admission free", "free party",
+        "free open air", "free festival", "free event", "free rave", "eintritt frei", "freier eintritt", "eintritt: frei",
+        "kostenlos", "besplatan ulaz", "ulaz besplatan", "ulaz je besplatan", "slobodan ulaz", "ulaz slobodan",
+        "entrada libre", "entrada gratuita", "entree libre", "entree gratuite", "ingresso libero", "ingresso gratuito",
+    ];
+    let fee = fold(&e.fee);
+    if !fee.is_empty() {
+        return FEE_WORDS.iter().any(|w| fee.contains(w)) || fee.trim_start_matches(['0', '.', ',', ' ']).is_empty();
+    }
+    let text = fold(&format!("{} {}", e.title, e.info));
+    PHRASES.iter().any(|p| text.contains(p))
+}
+
+fn start_weekday(e: &Event) -> usize {
+    let (y, m, d) = ymd(&e.start);
+    weekday(y, m, d)
+}
+
+/// Lowercase without accents, so "scepa" finds "Šćepa" and "koln" finds "Köln".
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'đ' | 'ď' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ł' | 'ľ' => 'l',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ő' => 'o',
+            'ř' => 'r',
+            'ś' | 'š' | 'ș' | 'ş' => 's',
+            'ť' | 'ț' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ů' | 'ű' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            other => other,
+        })
+        .collect()
+}
+
+/// Great-circle distance in km.
+fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (la1, lo1, la2, lo2) = (a.0.to_radians(), a.1.to_radians(), b.0.to_radians(), b.1.to_radians());
+    let h = ((la2 - la1) / 2.0).sin().powi(2) + la1.cos() * la2.cos() * ((lo2 - lo1) / 2.0).sin().powi(2);
+    12_742.0 * h.sqrt().asin()
+}
+
 #[component]
-fn Browse(
-    feed: RwSignal<Option<Feed>>,
-    saved: RwSignal<Vec<Saved>>,
-    kind: Kind,
-    filters: Filters,
-    stored: RwSignal<Option<FilterSet>>,
-) -> impl IntoView {
-    let Filters { from, to, country, genres } = filters;
+fn Browse(kind: Kind) -> impl IntoView {
+    let ctx = ctx();
+    let (feed, filters, stored) = (ctx.feed, ctx.filters, ctx.stored);
+    let Filters { q, from, to, country, genres, free, days } = filters;
     let limit = RwSignal::new(PAGE);
+    let on_map = RwSignal::new(false);
+    let nearest = RwSignal::new(false);
     let today = bridge::today();
     let of_kind = Memo::new(move |_| {
         feed.with(|f| {
@@ -277,19 +487,13 @@ fn Browse(
         })
     });
     let shown = Memo::new(move |_| {
-        let (f, t, g) = (from.get(), to.get(), genres.get());
-        let c = country.get().trim().to_lowercase();
-        of_kind.with(|evs| {
-            evs.iter()
-                .filter(|e| {
-                    (f.is_empty() || day(e.end.as_deref().unwrap_or(&e.start)) >= f.as_str())
-                        && (t.is_empty() || day(&e.start) <= t.as_str())
-                        && (c.is_empty() || e.country.to_lowercase().contains(&c) || e.country_code.eq_ignore_ascii_case(&c))
-                        && (g.is_empty() || e.genres.iter().any(|x| g.contains(x)))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        })
+        let f = filters.values();
+        let mut list: Vec<Event> = of_kind.with(|evs| evs.iter().filter(|e| matches(e, &f)).cloned().collect());
+        if let (true, Some(here)) = (nearest.get(), ctx.here.get()) {
+            let dist = |e: &Event| e.lat.zip(e.lon).map_or(f64::MAX, |p| km(here, p));
+            list.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+        }
+        list
     });
     // Countries with event counts, most events first, for the search suggestions.
     let countries = Memo::new(move |_| {
@@ -326,6 +530,22 @@ fn Browse(
         bridge::remove_key(bridge::FILTERS_KEY);
         stored.set(None);
     };
+    let create_alert = move |_| alerts::add_search(ctx, filters.values());
+    let sort_nearest = move |want: bool| {
+        if want && ctx.here.get_untracked().is_none() {
+            spawn_local(async move {
+                match bridge::locate().await {
+                    Some(p) => {
+                        ctx.here.set(Some(p));
+                        nearest.set(true);
+                    }
+                    None => ctx.toast.set(Some("Location isn't available. Allow it in the browser to sort by distance.".into())),
+                }
+            });
+        } else {
+            nearest.set(want);
+        }
+    };
     let page = move || shown.get().into_iter().take(limit.get()).collect::<Vec<_>>();
     let has_more = move || shown.with(Vec::len) > limit.get();
     let noun = if kind == Kind::Festival { ("festival", "festivals") } else { ("party", "parties") };
@@ -343,6 +563,16 @@ fn Browse(
 
     view! {
         <section class="filters" aria-label="Filters">
+            <label class="field search">
+                <span>"Search"</span>
+                <input
+                    type="search"
+                    placeholder="Event, artist, club or city…"
+                    autocomplete="off"
+                    prop:value=move || q.get()
+                    on:input=move |ev| q.set(event_target_value(&ev))
+                />
+            </label>
             <div class="row">
                 <label class="field">
                     <span>"From"</span>
@@ -384,6 +614,23 @@ fn Browse(
                     }>"Any date"</button>
                 </div>
             </div>
+            <div class="row days" role="group" aria-label="Days of the week">
+                {[1u8, 2, 3, 4, 5, 6, 0]
+                    .into_iter()
+                    .map(|d| {
+                        let on = move || days.with(|x| x.contains(&d));
+                        view! {
+                            <button class="chip plain day-chip" aria-pressed=move || on().to_string()
+                                on:click=move |_| days.update(|x| if let Some(i) = x.iter().position(|y| *y == d) { x.remove(i); } else { x.push(d); })>
+                                {WEEKDAYS[d as usize]}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+                <button class="chip plain free-chip" aria-pressed=move || free.get().to_string() on:click=move |_| free.update(|f| *f = !*f)>
+                    "Free entry"
+                </button>
+            </div>
             <details class="genres" open=bridge::wide_screen()>
                 <summary>
                     "Genres"
@@ -416,33 +663,49 @@ fn Browse(
                         {move || if is_saved() { "✓ Filters saved" } else { "Save filters" }}
                     </button>
                     <button class="ghost" disabled=untouched on:click=reset>"Reset filters"</button>
+                    <button class="ghost" on:click=create_alert>"Create alert"</button>
+                </div>
+            </div>
+            <div class="view-bar">
+                <div class="theme-switch inline" role="group" aria-label="View">
+                    <button aria-pressed=move || (!on_map.get()).to_string() on:click=move |_| on_map.set(false)>"List"</button>
+                    <button aria-pressed=move || on_map.get().to_string() on:click=move |_| on_map.set(true)>"Map"</button>
+                </div>
+                <div class="theme-switch inline" role="group" aria-label="Sort">
+                    <button aria-pressed=move || (!nearest.get()).to_string() on:click=move |_| sort_nearest(false)>"Soonest"</button>
+                    <button aria-pressed=move || nearest.get().to_string() on:click=move |_| sort_nearest(true)>"Nearest"</button>
                 </div>
             </div>
         </section>
 
-        <Show
-            when=move || !shown.with(Vec::is_empty)
-            fallback=move || {
-                view! {
-                    <Show
-                        when=move || feed.with(Option::is_some)
-                        fallback=|| view! { <div class="grid">{(0..8).map(|_| view! { <SkeletonTile /> }).collect_view()}</div> }
-                    >
-                        <div class="empty">
-                            <p>{format!("No {} match these filters. Try a wider date range, another country or genre.", noun.1)}</p>
-                            <button class="ghost" on:click=reset>"Reset filters"</button>
-                        </div>
-                    </Show>
+        <Show when=move || on_map.get()>
+            <map::MapView events=shown />
+        </Show>
+        <Show when=move || !on_map.get()>
+            <Show
+                when=move || !shown.with(Vec::is_empty)
+                fallback=move || {
+                    view! {
+                        <Show
+                            when=move || feed.with(Option::is_some)
+                            fallback=|| view! { <div class="grid">{(0..8).map(|_| view! { <SkeletonTile /> }).collect_view()}</div> }
+                        >
+                            <div class="empty">
+                                <p>{format!("No {} match these filters. Try a wider date range, another country or genre.", noun.1)}</p>
+                                <button class="ghost" on:click=reset>"Reset filters"</button>
+                            </div>
+                        </Show>
+                    }
                 }
-            }
-        >
-            <div class="grid" class:fest={kind == Kind::Festival}>
-                <For each=page key=|e| e.id.clone() let:e>
-                    <EventCard event=e saved=saved />
-                </For>
-            </div>
-            <Show when=has_more>
-                <button class="more" on:click=move |_| limit.update(|l| *l += PAGE)>"Show more"</button>
+            >
+                <div class="grid" class:fest={kind == Kind::Festival}>
+                    <For each=page key=|e| e.id.clone() let:e>
+                        <EventCard event=e />
+                    </For>
+                </div>
+                <Show when=has_more>
+                    <button class="more" on:click=move |_| limit.update(|l| *l += PAGE)>"Show more"</button>
+                </Show>
             </Show>
         </Show>
     }
@@ -490,9 +753,12 @@ fn GenreChip(genre: &'static str, genres: RwSignal<Vec<String>>, counts: Memo<Ha
 }
 
 #[component]
-fn EventCard(event: Event, saved: RwSignal<Vec<Saved>>) -> impl IntoView {
+fn EventCard(event: Event) -> impl IntoView {
+    let ctx = ctx();
     let (y, m, d) = ymd(&event.start);
     let href = bridge::event_href(&event.id);
+    let point = event.lat.zip(event.lon);
+    let distance = move || ctx.here.get().zip(point).map(|(h, p)| format!(" ({:.0} km)", km(h, p)));
     view! {
         <article class=format!("tile f-{}", fam_of(&event))>
             <a class="open" href=href.clone() on:click=|_| bridge::mark_opened()>
@@ -502,11 +768,12 @@ fn EventCard(event: Event, saved: RwSignal<Vec<Saved>>) -> impl IntoView {
                         <b>{d}</b>
                         <span>{MONTHS[m as usize - 1]} {(y != year_now()).then(|| format!(" {y}"))}</span>
                     </div>
+                    {is_free(&event).then(|| view! { <span class="free-badge">"Free"</span> })}
                 </div>
                 <div class="body">
                     <h3>{event.title.clone()}</h3>
                     <p class="when">{when(&event)}</p>
-                    <p class="place">{place(&event)}</p>
+                    <p class="place">{place(&event)} {distance}</p>
                     <ul class="tags" aria-label="Genres">
                         {tags(&event)
                             .into_iter()
@@ -519,7 +786,7 @@ fn EventCard(event: Event, saved: RwSignal<Vec<Saved>>) -> impl IntoView {
                 </div>
             </a>
             <div class="actions">
-                <SaveButton event=event.clone() saved=saved />
+                <SaveButton event=event.clone() saved=ctx.saved />
                 <a class="link" href=href on:click=|_| bridge::mark_opened()>"Details"</a>
             </div>
         </article>
@@ -548,93 +815,6 @@ fn SaveButton(event: Event, saved: RwSignal<Vec<Saved>>) -> impl IntoView {
     }
 }
 
-/// The in-app event page: flyer, details, line-up, description and a Google map.
-#[component]
-fn EventSheet(event: Event, saved: RwSignal<Vec<Saved>>) -> impl IntoView {
-    let close_btn = NodeRef::<leptos::html::Button>::new();
-    Effect::new(move |_| {
-        if let Some(b) = close_btn.get() {
-            let _ = b.focus();
-        }
-    });
-    let query = bridge::encode(&event.map_query());
-    let embed = format!("https://maps.google.com/maps?q={query}&z=14&output=embed");
-    let full_map = format!("https://www.google.com/maps/search/?api=1&query={query}");
-    let source = SOURCES.iter().find(|(id, _)| *id == event.source).map_or(event.source.as_str(), |(_, n)| n);
-    let place_line = [event.venue.as_str(), event.city.as_str(), event.country.as_str()]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let e = event.clone();
-    view! {
-        <div class="sheet-backdrop" on:click=move |_| bridge::close_event()>
-            <article
-                class=format!("sheet f-{}", fam_of(&e))
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="sheet-title"
-                on:click=|ev| ev.stop_propagation()
-            >
-                <button class="icon close" aria-label="Close" node_ref=close_btn on:click=move |_| bridge::close_event()>
-                    "✕"
-                </button>
-                <div class="sheet-top">
-                    <div class="poster" class:none={e.image.is_none()}>
-                        {e.image.clone().map(|src| {
-                            view! {
-                                <img class="poster-bg" src=src.clone() alt="" aria-hidden="true" />
-                                <img class="poster-img" src=src alt=format!("Flyer: {}", e.title) />
-                            }
-                        })}
-                    </div>
-                    <div class="sheet-info">
-                        <h2 id="sheet-title">{e.title.clone()}</h2>
-                        <p class="when">{when_full(&e)}</p>
-                        <p class="place">{place_line.clone()}</p>
-                        <ul class="tags" aria-label="Genres">
-                            {e.genres
-                                .iter()
-                                .map(|g| {
-                                    let class = format!("tag f-{}", family_of(g).to_lowercase());
-                                    view! { <li class=class>{g.clone()}</li> }
-                                })
-                                .collect_view()}
-                        </ul>
-                        {(!e.fee.is_empty()).then(|| view! { <p class="fee">"Entry: " {e.fee.clone()}</p> })}
-                        <div class="actions">
-                            <SaveButton event=event.clone() saved=saved />
-                            <ExtLink url=e.url.clone() label=format!("Open on {source}") />
-                        </div>
-                    </div>
-                </div>
-                {(!e.lineup.is_empty()).then(|| view! {
-                    <section>
-                        <h3>"Line-up"</h3>
-                        <p class="pre">{e.lineup.clone()}</p>
-                    </section>
-                })}
-                {(!e.info.is_empty()).then(|| view! {
-                    <section>
-                        <h3>"About"</h3>
-                        <p class="pre">{e.info.clone()}</p>
-                    </section>
-                })}
-                <section class="map">
-                    <h3>"Location"</h3>
-                    <iframe
-                        src=embed
-                        title=format!("Map: {place_line}")
-                        referrerpolicy="no-referrer-when-downgrade"
-                        allowfullscreen
-                    ></iframe>
-                    <ExtLink url=full_map label="Open in Google Maps" class="button" />
-                </section>
-            </article>
-        </div>
-    }
-}
-
 #[component]
 fn Calendar(saved: RwSignal<Vec<Saved>>) -> impl IntoView {
     let today = bridge::today();
@@ -652,6 +832,13 @@ fn Calendar(saved: RwSignal<Vec<Saved>>) -> impl IntoView {
         s.sort_by(|a, b| a.event.start.cmp(&b.event.start));
         s
     });
+    let export = {
+        let today = today.clone();
+        move || {
+            let upcoming: Vec<Event> = sorted.with(|s| s.iter().filter(|x| !ended(&x.event, &today)).map(|x| x.event.clone()).collect());
+            sheet::ics_href(&upcoming)
+        }
+    };
     let grid = move || {
         let (y, m) = month.get();
         let lead = (weekday(y, m, 1) + 6) % 7; // weeks start on Monday
@@ -702,7 +889,12 @@ fn Calendar(saved: RwSignal<Vec<Saved>>) -> impl IntoView {
                 </div>
             </section>
             <section class="agenda" aria-label="Saved events">
-                <h2>"Saved events"</h2>
+                <div class="agenda-head">
+                    <h2>"Saved events"</h2>
+                    <Show when=move || !saved.with(Vec::is_empty)>
+                        <a class="link" href=export.clone() download="g-raveon-calendar.ics">"Export to calendar app (.ics)"</a>
+                    </Show>
+                </div>
                 <Show
                     when=move || !saved.with(Vec::is_empty)
                     fallback=|| {

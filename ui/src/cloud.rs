@@ -1,0 +1,398 @@
+//! Accounts and sync through the Supabase backend (REST + Auth). Signed-out use keeps working
+//! exactly as before: everything lives on the device, and signing in merges it into the account.
+use crate::{bridge, alerts::Search, Ctx, Saved};
+use leptos::{prelude::*, task::spawn_local};
+use rave_core::{Event, SUPABASE_KEY, SUPABASE_URL};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Session {
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Epoch ms when the access token expires.
+    pub expires_at: f64,
+    pub user_id: String,
+    pub email: String,
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Profile {
+    pub name: String,
+    pub calendar_public: bool,
+    pub is_admin: bool,
+}
+
+/// status 0 = no answer (offline).
+pub struct ApiError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+const SESSION_KEY: &str = "graveon.session.v1";
+
+pub fn load_session() -> Option<Session> {
+    bridge::load_json(SESSION_KEY)
+}
+
+fn store_session(s: &Option<Session>) {
+    match s {
+        Some(s) => bridge::store_json(SESSION_KEY, s),
+        None => bridge::remove_key(SESSION_KEY),
+    }
+}
+
+async fn call(method: &str, path: &str, body: Option<Value>, token: Option<&str>, prefer: Option<&str>) -> Result<Value, ApiError> {
+    let mut headers = vec![("apikey", SUPABASE_KEY.to_string()), ("Content-Type", "application/json".to_string())];
+    if let Some(t) = token {
+        headers.push(("Authorization", format!("Bearer {t}")));
+    }
+    if let Some(p) = prefer {
+        headers.push(("Prefer", p.to_string()));
+    }
+    let body = body.map(|b| b.to_string());
+    let (status, text) = bridge::http(method, &format!("{SUPABASE_URL}{path}"), &headers, body.as_deref())
+        .await
+        .map_err(|_| ApiError { status: 0, message: "No connection. Try again when you're online.".into() })?;
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if (200..300).contains(&status) {
+        return Ok(v);
+    }
+    let message = ["msg", "error_description", "message", "error"]
+        .iter()
+        .find_map(|k| v[*k].as_str())
+        .map(String::from)
+        .unwrap_or_else(|| format!("The server answered {status}."));
+    Err(ApiError { status, message })
+}
+
+fn session_from(v: &Value) -> Option<Session> {
+    Some(Session {
+        access_token: v["access_token"].as_str()?.into(),
+        refresh_token: v["refresh_token"].as_str()?.into(),
+        expires_at: bridge::now_ms() + v["expires_in"].as_f64().unwrap_or(3600.0) * 1000.0,
+        user_id: v["user"]["id"].as_str()?.into(),
+        email: v["user"]["email"].as_str().unwrap_or_default().into(),
+    })
+}
+
+fn signed_in(ctx: Ctx, s: Session) {
+    store_session(&Some(s.clone()));
+    ctx.session.set(Some(s));
+}
+
+/// Ok(None): the account was created but its email address must be confirmed first.
+pub async fn sign_up(ctx: Ctx, email: &str, password: &str) -> Result<Option<Session>, ApiError> {
+    let path = format!("/auth/v1/signup?redirect_to={}", bridge::encode(&bridge::site_url()));
+    let v = call("POST", &path, Some(json!({ "email": email, "password": password })), None, None).await?;
+    let s = session_from(&v);
+    if let Some(s) = &s {
+        signed_in(ctx, s.clone());
+    }
+    Ok(s)
+}
+
+pub async fn sign_in(ctx: Ctx, email: &str, password: &str) -> Result<(), ApiError> {
+    let v = call("POST", "/auth/v1/token?grant_type=password", Some(json!({ "email": email, "password": password })), None, None)
+        .await?;
+    let s = session_from(&v).ok_or(ApiError { status: 500, message: "Sign-in answer was incomplete.".into() })?;
+    signed_in(ctx, s);
+    Ok(())
+}
+
+/// The email-confirmation link lands on the site with tokens in the fragment.
+pub async fn finish_redirect_sign_in(ctx: Ctx) {
+    let (Some(access), Some(refresh)) = (bridge::hash_param("access_token"), bridge::hash_param("refresh_token")) else {
+        return;
+    };
+    bridge::clear_hash();
+    let expires_in: f64 = bridge::hash_param("expires_in").and_then(|e| e.parse().ok()).unwrap_or(3600.0);
+    if let Ok(user) = call("GET", "/auth/v1/user", None, Some(&access), None).await {
+        let v = json!({ "access_token": access, "refresh_token": refresh, "expires_in": expires_in, "user": user });
+        if let Some(s) = session_from(&v) {
+            signed_in(ctx, s);
+            ctx.toast.set(Some("Email confirmed. You're signed in.".into()));
+        }
+    }
+}
+
+pub async fn sign_out(ctx: Ctx) {
+    if let Some(s) = ctx.session.get_untracked() {
+        let _ = call("POST", "/auth/v1/logout", None, Some(&s.access_token), None).await;
+    }
+    store_session(&None);
+    ctx.session.set(None);
+}
+
+/// A valid session, refreshing the access token when it is about to expire. A rejected refresh signs out;
+/// being offline does not.
+pub async fn fresh(ctx: Ctx) -> Option<Session> {
+    let s = ctx.session.get_untracked()?;
+    if bridge::now_ms() < s.expires_at - 60_000.0 {
+        return Some(s);
+    }
+    match call("POST", "/auth/v1/token?grant_type=refresh_token", Some(json!({ "refresh_token": s.refresh_token })), None, None)
+        .await
+    {
+        Ok(v) => {
+            let n = session_from(&v)?;
+            signed_in(ctx, n.clone());
+            Some(n)
+        }
+        Err(e) if e.status == 0 => None,
+        Err(_) => {
+            store_session(&None);
+            ctx.session.set(None);
+            ctx.toast.set(Some("Your sign-in expired. Please sign in again.".into()));
+            None
+        }
+    }
+}
+
+pub async fn profile(ctx: Ctx) -> Result<Profile, ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Not signed in.".into() })?;
+    let v = call("GET", &format!("/rest/v1/profiles?id=eq.{}&select=name,calendar_public,is_admin", s.user_id), None, Some(&s.access_token), None).await?;
+    let p = &v[0];
+    Ok(Profile {
+        name: p["name"].as_str().unwrap_or_default().into(),
+        calendar_public: p["calendar_public"].as_bool().unwrap_or(false),
+        is_admin: p["is_admin"].as_bool().unwrap_or(false),
+    })
+}
+
+pub async fn save_profile(ctx: Ctx, name: &str, calendar_public: bool) -> Result<(), ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Not signed in.".into() })?;
+    let body = json!({ "name": name.trim(), "calendar_public": calendar_public });
+    call("PATCH", &format!("/rest/v1/profiles?id=eq.{}", s.user_id), Some(body), Some(&s.access_token), Some("return=minimal"))
+        .await
+        .map(|_| ())
+}
+
+/// How many accounts saved each event.
+pub async fn going(ids: &[String]) -> BTreeMap<String, u64> {
+    let Ok(v) = call("POST", "/rest/v1/rpc/going_counts", Some(json!({ "ids": ids })), None, None).await else {
+        return BTreeMap::new();
+    };
+    v.as_array()
+        .map(|rows| rows.iter().filter_map(|r| Some((r["event_id"].as_str()?.to_string(), r["going"].as_u64()?))).collect())
+        .unwrap_or_default()
+}
+
+/// A public calendar: owner's name and saved events (empty when private or unknown).
+pub async fn public_calendar(user_id: &str) -> Option<(String, Vec<Event>)> {
+    let id = bridge::encode(user_id);
+    let p = call("GET", &format!("/rest/v1/profiles?id=eq.{id}&select=name,calendar_public"), None, None, None).await.ok()?;
+    let name = p[0]["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("A raver").to_string();
+    if !p[0]["calendar_public"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let rows = call("GET", &format!("/rest/v1/saved_events?user_id=eq.{id}&select=event"), None, None, None).await.ok()?;
+    let mut events: Vec<Event> = rows
+        .as_array()?
+        .iter()
+        .filter_map(|r| serde_json::from_value(r["event"].clone()).ok())
+        .collect();
+    events.sort_by(|a, b| a.start.cmp(&b.start));
+    Some((name, events))
+}
+
+#[derive(Clone, PartialEq)]
+pub struct MySubmission {
+    pub title: String,
+    pub status: String,
+    pub start_at: String,
+}
+
+pub async fn submit(ctx: Ctx, row: Value) -> Result<(), ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Please sign in first.".into() })?;
+    call("POST", "/rest/v1/submissions", Some(row), Some(&s.access_token), Some("return=minimal")).await.map(|_| ())
+}
+
+pub async fn my_submissions(ctx: Ctx) -> Vec<MySubmission> {
+    let Some(s) = fresh(ctx).await else { return Vec::new() };
+    let Ok(v) = call("POST", "/rest/v1/rpc/my_submissions", Some(json!({})), Some(&s.access_token), None).await else {
+        return Vec::new();
+    };
+    v.as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| MySubmission {
+                    title: r["title"].as_str().unwrap_or_default().into(),
+                    status: r["status"].as_str().unwrap_or_default().into(),
+                    start_at: r["start_at"].as_str().unwrap_or_default().into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Admin only (the database checks): submissions waiting for review, with all their fields.
+pub async fn pending(ctx: Ctx) -> Vec<Value> {
+    let Some(s) = fresh(ctx).await else { return Vec::new() };
+    call("POST", "/rest/v1/rpc/pending_submissions", Some(json!({})), Some(&s.access_token), None)
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+pub async fn review(ctx: Ctx, id: i64, approve: bool) -> Result<(), ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Not signed in.".into() })?;
+    let body = json!({ "sub_id": id, "new_status": if approve { "approved" } else { "rejected" } });
+    call("POST", "/rest/v1/rpc/review_submission", Some(body), Some(&s.access_token), None).await.map(|_| ())
+}
+
+// ---- Sync: calendar, followed artists and saved searches follow the account across devices ----
+
+#[derive(Default)]
+struct Synced {
+    saved: BTreeMap<String, u32>,
+    follows: BTreeSet<String>,
+    searches: BTreeMap<String, String>,
+}
+
+pub fn install_sync(ctx: Ctx) {
+    let ready = RwSignal::new(false);
+    let synced = StoredValue::new_local(Synced::default());
+
+    // On sign-in (or start-up with a session): merge the account's data into this device.
+    Effect::new(move |_| match ctx.session.with(|s| s.as_ref().map(|s| s.user_id.clone())) {
+        Some(_) if !ready.get_untracked() => spawn_local(async move { pull(ctx, ready, synced).await }),
+        None => ready.set(false),
+        _ => {}
+    });
+
+    // Afterwards: push every change.
+    Effect::new(move |_| {
+        let saved = ctx.saved.get();
+        let follows = ctx.follows.get();
+        let searches = ctx.searches.get();
+        if ready.get() {
+            spawn_local(async move { push(ctx, synced, saved, follows, searches).await });
+        }
+    });
+}
+
+async fn pull(ctx: Ctx, ready: RwSignal<bool>, synced: StoredValue<Synced, LocalStorage>) {
+    let Some(s) = fresh(ctx).await else { return };
+    let t = Some(s.access_token.as_str());
+    let got = async {
+        Ok::<_, ApiError>((
+            call("GET", "/rest/v1/saved_events?select=event,remind_h", None, t, None).await?,
+            call("GET", "/rest/v1/follows?select=artist", None, t, None).await?,
+            call("GET", "/rest/v1/searches?select=name,filters", None, t, None).await?,
+        ))
+    }
+    .await;
+    let (saved, follows, searches) = match got {
+        Ok(v) => v,
+        Err(e) => {
+            ctx.toast.set(Some(format!("Couldn't sync your account: {e}")));
+            return;
+        }
+    };
+    let mut server = Synced::default();
+    let remote_saved: Vec<Saved> = saved
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let event: Event = serde_json::from_value(r["event"].clone()).ok()?;
+            let remind_h = r["remind_h"].as_u64().unwrap_or(24) as u32;
+            server.saved.insert(event.id.clone(), remind_h);
+            Some(Saved { event, remind_h })
+        })
+        .collect();
+    let remote_follows: Vec<String> = follows.as_array().into_iter().flatten().filter_map(|r| r["artist"].as_str().map(String::from)).collect();
+    server.follows = remote_follows.iter().cloned().collect();
+    let remote_searches: Vec<Search> = searches
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let name = r["name"].as_str()?.to_string();
+            server.searches.insert(name.clone(), r["filters"].to_string());
+            Some(Search { name, filters: serde_json::from_value(r["filters"].clone()).ok()? })
+        })
+        .collect();
+
+    // Union with what this device has; on conflicts the device's version wins (it is the newest edit).
+    ctx.saved.update(|local| {
+        for r in remote_saved {
+            if !local.iter().any(|l| l.event.id == r.event.id) {
+                local.push(r);
+            }
+        }
+    });
+    ctx.follows.update(|local| {
+        for a in remote_follows {
+            if !local.contains(&a) {
+                local.push(a);
+            }
+        }
+    });
+    ctx.searches.update(|local| {
+        for r in remote_searches {
+            if !local.iter().any(|l| l.name == r.name) {
+                local.push(r);
+            }
+        }
+    });
+    synced.set_value(server);
+    ready.set(true); // the push effect now uploads whatever only this device had
+}
+
+async fn push(ctx: Ctx, synced: StoredValue<Synced, LocalStorage>, saved: Vec<Saved>, follows: Vec<String>, searches: Vec<Search>) {
+    let Some(s) = fresh(ctx).await else { return };
+    let t = Some(s.access_token.as_str());
+    let uid = s.user_id.clone();
+    let now = Synced {
+        saved: saved.iter().map(|x| (x.event.id.clone(), x.remind_h)).collect(),
+        follows: follows.iter().cloned().collect(),
+        searches: searches.iter().map(|x| (x.name.clone(), serde_json::to_string(&x.filters).unwrap_or_default())).collect(),
+    };
+    let (up_saved, del_saved, up_follow, del_follow, up_search, del_search) = synced.with_value(|old| {
+        (
+            saved.iter().filter(|x| old.saved.get(&x.event.id) != Some(&x.remind_h)).cloned().collect::<Vec<_>>(),
+            old.saved.keys().filter(|id| !now.saved.contains_key(*id)).cloned().collect::<Vec<_>>(),
+            now.follows.difference(&old.follows).cloned().collect::<Vec<_>>(),
+            old.follows.difference(&now.follows).cloned().collect::<Vec<_>>(),
+            searches.iter().filter(|x| old.searches.get(&x.name) != now.searches.get(&x.name)).cloned().collect::<Vec<_>>(),
+            old.searches.keys().filter(|n| !now.searches.contains_key(*n)).cloned().collect::<Vec<_>>(),
+        )
+    });
+    let in_list = |items: &[String]| format!("in.({})", items.iter().map(|i| format!("\"{}\"", i.replace('"', "\\\""))).collect::<Vec<_>>().join(","));
+    let merge = Some("resolution=merge-duplicates,return=minimal");
+    let mut ok = true;
+    if !up_saved.is_empty() {
+        let rows: Vec<Value> = up_saved.iter().map(|x| json!({ "user_id": uid, "event_id": x.event.id, "event": x.event, "remind_h": x.remind_h })).collect();
+        ok &= call("POST", "/rest/v1/saved_events", Some(json!(rows)), t, merge).await.is_ok();
+    }
+    if !del_saved.is_empty() {
+        ok &= call("DELETE", &format!("/rest/v1/saved_events?event_id={}", bridge::encode(&in_list(&del_saved))), None, t, None).await.is_ok();
+    }
+    if !up_follow.is_empty() {
+        let rows: Vec<Value> = up_follow.iter().map(|a| json!({ "user_id": uid, "artist": a })).collect();
+        ok &= call("POST", "/rest/v1/follows", Some(json!(rows)), t, merge).await.is_ok();
+    }
+    if !del_follow.is_empty() {
+        ok &= call("DELETE", &format!("/rest/v1/follows?artist={}", bridge::encode(&in_list(&del_follow))), None, t, None).await.is_ok();
+    }
+    if !up_search.is_empty() {
+        let rows: Vec<Value> = up_search.iter().map(|x| json!({ "user_id": uid, "name": x.name, "filters": x.filters })).collect();
+        ok &= call("POST", "/rest/v1/searches", Some(json!(rows)), t, merge).await.is_ok();
+    }
+    if !del_search.is_empty() {
+        ok &= call("DELETE", &format!("/rest/v1/searches?name={}", bridge::encode(&in_list(&del_search))), None, t, None).await.is_ok();
+    }
+    if ok {
+        synced.set_value(now);
+    }
+}

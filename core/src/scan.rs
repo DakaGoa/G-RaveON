@@ -5,7 +5,12 @@
 //! - festivalabroad.com (schema.org data on public pages): techno / house / melodic festivals worldwide.
 //! - urbanbug.net (schema.org data on public pages): parties and festivals in Serbia and the region.
 //! - onlyclubbing.com (electronic-only portal; event list via its public WordPress API, details from pages).
-use crate::{add_named, classify, mostly_electronic, web_url, Event, Feed, Kind, FEED_VERSION};
+//! - G-RaveON community: organiser submissions approved in the Supabase backend.
+//! Towns without coordinates are geocoded once via OpenStreetMap Nominatim and cached in the feed.
+use crate::{
+    add_named, classify, mostly_electronic, web_url, Event, Feed, Kind, FEED_VERSION, SUPABASE_KEY, SUPABASE_URL,
+};
+use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use futures::{stream, StreamExt};
 use reqwest::Client;
@@ -43,6 +48,13 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
             keep("goabase")
         }
     };
+    match community(&http).await {
+        Ok(v) => events.extend(v),
+        Err(e) => {
+            eprintln!("community scan failed: {e}");
+            events.extend(keep("community"));
+        }
+    }
     let optional = [
         ("ticketmaster", keys.ticketmaster),
         ("skiddle", keys.skiddle),
@@ -91,15 +103,113 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
     let mut seen = HashSet::new();
     events.retain(|e| seen.insert(e.id.clone()));
     let mut events = merge_duplicates(events);
+    let mut places = prev.places.clone();
+    geocode(&http, &mut events, &mut places).await;
     events.sort_by(|a, b| a.start.cmp(&b.start));
-    Feed { version: FEED_VERSION, scanned_at: Utc::now().to_rfc3339(), events, skipped }
+    Feed { version: FEED_VERSION, scanned_at: Utc::now().to_rfc3339(), events, skipped, places }
+}
+
+/// Towns without coordinates get them from OpenStreetMap Nominatim: at most one request per second (its
+/// usage policy), at most 150 new towns per scan, each town cached in the feed so it is looked up once.
+async fn geocode(http: &Client, events: &mut [Event], places: &mut BTreeMap<String, Option<[f64; 2]>>) {
+    let mut lookups = 0;
+    for e in events.iter_mut().filter(|e| e.lat.is_none() && !e.city.is_empty()) {
+        let key = format!("{}, {}", e.city, e.country).to_lowercase();
+        if !places.contains_key(&key) {
+            if lookups >= 150 {
+                continue; // the rest next scan
+            }
+            lookups += 1;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            match nominatim(http, &e.city, &e.country).await {
+                Ok(found) => {
+                    places.insert(key.clone(), found);
+                }
+                Err(err) => {
+                    eprintln!("geocoding {key} failed: {err}"); // not cached: retried next scan
+                    continue;
+                }
+            }
+        }
+        if let Some(Some([lat, lon])) = places.get(&key) {
+            e.lat = Some(*lat);
+            e.lon = Some(*lon);
+        }
+    }
+}
+
+async fn nominatim(http: &Client, city: &str, country: &str) -> Res<Option<[f64; 2]>> {
+    let v: Value = http
+        .get("https://nominatim.openstreetmap.org/search")
+        .query(&[("city", city), ("country", country), ("format", "jsonv2"), ("limit", "1")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let coord = |k: &str| v[0][k].as_str().and_then(|t| t.parse::<f64>().ok());
+    Ok(coord("lat").zip(coord("lon")).map(|(lat, lon)| [lat, lon]))
+}
+
+/// Organiser submissions approved in the backend (only public columns are readable).
+async fn community(http: &Client) -> Res<Vec<Event>> {
+    let v: Value = http
+        .get(format!("{SUPABASE_URL}/rest/v1/submissions"))
+        .query(&[
+            ("select", "id,title,kind,start_at,end_at,start_utc,venue,city,country,genres,url,image,lineup,info,fee"),
+            ("status", "eq.approved"),
+        ])
+        .header("apikey", SUPABASE_KEY)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(v.as_array().ok_or("community: not a list")?.iter().filter_map(community_event).collect())
+}
+
+fn community_event(r: &Value) -> Option<Event> {
+    let mut genres = Vec::new();
+    for g in texts(&r["genres"]) {
+        add_named(&mut genres, &g); // only genres the app knows
+    }
+    if genres.is_empty() {
+        return None;
+    }
+    let title = clip(&s(&r["title"]), 200);
+    let start = wall(&s(&r["start_at"]))?;
+    let end = wall(&s(&r["end_at"]));
+    let utc = s(&r["start_utc"]);
+    Some(Event {
+        id: format!("community:{}", id_text(&r["id"])),
+        kind: if s(&r["kind"]) == "Festival" { Kind::Festival } else { kind_of(&title, false, &start, end.as_deref()) },
+        start_utc: if DateTime::parse_from_rfc3339(&utc).is_ok() { utc } else { format!("{start}:00Z") },
+        title,
+        start,
+        end,
+        country: s(&r["country"]),
+        country_code: String::new(),
+        city: s(&r["city"]),
+        genres,
+        url: web_url(&s(&r["url"])).unwrap_or_default(),
+        image: r["image"].as_str().and_then(web_url),
+        source: "community".into(),
+        modified: String::new(),
+        venue: clip(&s(&r["venue"]), 200),
+        lat: None,
+        lon: None,
+        lineup: clip(&s(&r["lineup"]), 900),
+        info: clip(&s(&r["info"]), 1500),
+        fee: clip(&s(&r["fee"]), 120),
+    })
 }
 
 /// Several sources list the same night (e.g. urbanbug, onlyclubbing and goabase). Keep the richest
 /// listing and fill its gaps from the others.
 fn merge_duplicates(mut events: Vec<Event>) -> Vec<Event> {
-    // Local sources first: they carry exact times, venue and price.
-    const PRIORITY: [&str; 6] = ["urbanbug", "onlyclubbing", "goabase", "festivalabroad", "skiddle", "ticketmaster"];
+    // Organisers' own submissions first, then local sources: they carry exact times, venue and price.
+    const PRIORITY: [&str; 7] =
+        ["community", "urbanbug", "onlyclubbing", "goabase", "festivalabroad", "skiddle", "ticketmaster"];
     let rank = |e: &Event| PRIORITY.iter().position(|s| *s == e.source).unwrap_or(PRIORITY.len());
     events.sort_by_key(|e| rank(e));
     let mut kept: Vec<(Event, HashSet<String>)> = Vec::new();
@@ -339,8 +449,9 @@ fn ld_event(d: &Value, source: &str, page: &Page) -> Option<Event> {
     };
     let offer = first(&d["offers"]);
     let fee = match num(&offer["price"]) {
+        _ if d["isAccessibleForFree"] == Value::Bool(true) => "Free".to_string(),
         Some(p) if p > 0.0 => format!("{p} {}", s(&offer["priceCurrency"])).trim().to_string(),
-        Some(_) => String::new(),
+        Some(_) => String::new(), // 0 often just means "not given"
         None => clip(&s(&offer["price"]), 120), // e.g. "Regular: 2000.00 RSD"
     };
     let image = match first(&d["image"]) {
@@ -1064,6 +1175,20 @@ mod tests {
         assert_eq!(goa.source, "onlyclubbing");
         assert_eq!(goa.fee, "2000 RSD");
         assert!(goa.genres.contains(&"Goa Trance".to_string()));
+    }
+
+    #[test]
+    fn reads_community_submission() {
+        let row = json!({"id": 7, "title": "Forest Gathering", "kind": "Festival", "start_at": "2027-06-04T16:00",
+            "end_at": "2027-06-07T12:00", "start_utc": "2027-06-04T14:00:00.000Z", "venue": "Tara meadow",
+            "city": "Bajina Bašta", "country": "Serbia", "genres": ["Forest Psy", "Polka"],
+            "url": "javascript:alert(1)", "image": "https://x.org/f.jpg", "lineup": "A\nB", "info": "", "fee": "30 EUR"});
+        let e = community_event(&row).unwrap();
+        assert_eq!((e.id.as_str(), e.kind), ("community:7", Kind::Festival));
+        assert_eq!(e.genres, ["Forest Psy", "Psytrance"]); // unknown genres dropped
+        assert_eq!(e.url, ""); // only web links survive
+        assert_eq!(e.start_utc, "2027-06-04T14:00:00.000Z");
+        assert!(community_event(&json!({"id": 8, "title": "Pop", "start_at": "2027-06-04T16:00", "genres": ["Pop"]})).is_none());
     }
 
     #[test]
