@@ -81,19 +81,35 @@ pub fn open_url(url: String) {
 }
 
 pub fn load_saved<T: DeserializeOwned>() -> Option<T> {
+    load_json(SAVED_KEY)
+}
+
+pub fn store_saved(v: &impl Serialize) {
+    store_json(SAVED_KEY, v);
+}
+
+pub const FILTERS_KEY: &str = "graveon.filters.v1";
+
+pub fn load_json<T: DeserializeOwned>(key: &str) -> Option<T> {
     let store = window().local_storage().ok()??;
-    let raw = store.get_item(SAVED_KEY).ok()??;
+    let raw = store.get_item(key).ok()??;
     serde_json::from_str(&raw)
         .map_err(|_| {
-            // Unreadable (e.g. older format): keep a copy instead of overwriting it with an empty list.
-            let _ = store.set_item(&format!("{SAVED_KEY}.backup"), &raw);
+            // Unreadable (e.g. older format): keep a copy instead of overwriting it.
+            let _ = store.set_item(&format!("{key}.backup"), &raw);
         })
         .ok()
 }
 
-pub fn store_saved(v: &impl Serialize) {
+pub fn store_json(key: &str, v: &impl Serialize) {
     if let (Ok(Some(store)), Ok(json)) = (window().local_storage(), serde_json::to_string(v)) {
-        let _ = store.set_item(SAVED_KEY, &json);
+        let _ = store.set_item(key, &json);
+    }
+}
+
+pub fn remove_key(key: &str) {
+    if let Ok(Some(store)) = window().local_storage() {
+        let _ = store.remove_item(key);
     }
 }
 
@@ -226,8 +242,10 @@ pub fn lock_scroll(lock: bool) {
     }
 }
 
-const THEME_KEY: &str = "graveon.theme";
+/// v2: the first version stored "uv" for every visitor, not only those who picked it, so it is ignored.
+const THEME_KEY: &str = "graveon.theme.v2";
 
+/// The theme the person picked; Dark when they never chose.
 pub fn load_theme() -> String {
     window()
         .local_storage()
@@ -235,7 +253,13 @@ pub fn load_theme() -> String {
         .flatten()
         .and_then(|s| s.get_item(THEME_KEY).ok().flatten())
         .filter(|t| t == "dark" || t == "uv")
-        .unwrap_or_else(|| "uv".into())
+        .unwrap_or_else(|| "dark".into())
+}
+
+pub fn save_theme(theme: &str) {
+    if let Ok(Some(store)) = window().local_storage() {
+        let _ = store.set_item(THEME_KEY, theme);
+    }
 }
 
 pub fn apply_theme(theme: &str) {
@@ -245,9 +269,6 @@ pub fn apply_theme(theme: &str) {
     }
     if let Ok(Some(meta)) = doc.query_selector("meta[name=theme-color]") {
         let _ = meta.set_attribute("content", if theme == "dark" { "#000000" } else { "#0d0524" });
-    }
-    if let Ok(Some(store)) = window().local_storage() {
-        let _ = store.set_item(THEME_KEY, theme);
     }
 }
 

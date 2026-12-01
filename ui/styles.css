@@ -130,7 +130,8 @@ button { cursor: pointer; }
   color: var(--ink);
 }
 .ghost:hover:not(:disabled) { border-color: var(--techno); }
-.ghost:disabled { opacity: 0.6; cursor: progress; }
+.ghost:disabled { opacity: 0.5; cursor: default; }
+.ghost.done:disabled { opacity: 1; border-color: var(--psytrance); color: var(--psytrance); }
 
 /* Tabs */
 .tabs {
@@ -207,7 +208,9 @@ button { cursor: pointer; }
 .families { display: grid; gap: 10px; margin-top: 12px; }
 .family { display: flex; flex-wrap: wrap; gap: 8px; }
 
-.summary { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 16px 0 0; color: var(--mute); }
+.summary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 16px 0 0; color: var(--mute); }
+.filter-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.filter-actions .ghost { min-height: 36px; padding-inline: 16px; }
 
 /* Event tiles: the flyer leads, like a wall of party flyers. */
 .grid {

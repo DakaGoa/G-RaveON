@@ -74,7 +74,12 @@ try {
     $summary = ($output | Where-Object { $_ -match '^\d+ events' } | Select-Object -Last 1) -replace ' ->.*', ''
     git commit --quiet -m "Scheduled scan: $summary" -- ui/public/events.json
     $pushed = cmd /c "git push --quiet origin HEAD:main 2>&1"
-    if ($LASTEXITCODE -ne 0) { throw "git push failed: $($pushed -join ' ')" }
+    if ($LASTEXITCODE -ne 0) {
+        # Someone pushed meanwhile: replay the feed commit on top and try once more.
+        cmd /c "git pull --quiet --rebase origin main 2>&1" | Out-Null
+        $pushed = cmd /c "git push --quiet origin HEAD:main 2>&1"
+        if ($LASTEXITCODE -ne 0) { throw "git push failed: $($pushed -join ' ')" }
+    }
     Write-Log "pushed: $summary"
 }
 catch {

@@ -51,6 +51,38 @@ struct Filters {
     genres: RwSignal<Vec<String>>,
 }
 
+/// The filter values "Save filters" remembers on this device.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+struct FilterSet {
+    from: String,
+    to: String,
+    country: String,
+    genres: Vec<String>,
+}
+
+impl Filters {
+    fn new(f: FilterSet) -> Self {
+        Self {
+            from: RwSignal::new(f.from),
+            to: RwSignal::new(f.to),
+            country: RwSignal::new(f.country),
+            genres: RwSignal::new(f.genres),
+        }
+    }
+
+    /// Current values (tracked, so closures using it re-run on change).
+    fn values(self) -> FilterSet {
+        FilterSet { from: self.from.get(), to: self.to.get(), country: self.country.get(), genres: self.genres.get() }
+    }
+
+    fn set(self, f: FilterSet) {
+        self.from.set(f.from);
+        self.to.set(f.to);
+        self.country.set(f.country);
+        self.genres.set(f.genres);
+    }
+}
+
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
@@ -62,12 +94,15 @@ fn App() -> impl IntoView {
     let saved = RwSignal::new(bridge::load_saved::<Vec<Saved>>().unwrap_or_default());
     let tab = RwSignal::new(Tab::Parties);
     let theme = RwSignal::new(bridge::load_theme());
-    let filters = Filters {
-        from: RwSignal::new(String::new()),
-        to: RwSignal::new(String::new()),
-        country: RwSignal::new(String::new()),
-        genres: RwSignal::new(Vec::new()),
-    };
+    let stored = RwSignal::new(bridge::load_json::<FilterSet>(bridge::FILTERS_KEY).map(|mut f| {
+        // A saved date range that has passed would hide everything; keep the rest of the filters.
+        if !f.to.is_empty() && f.to < bridge::today() {
+            f.from.clear();
+            f.to.clear();
+        }
+        f
+    }));
+    let filters = Filters::new(stored.get_untracked().unwrap_or_default());
 
     let reload = move || spawn_local(async move { feed.set(Some(bridge::load_feed().await)) });
     reload();
@@ -134,7 +169,7 @@ fn App() -> impl IntoView {
                 Tab::Calendar => view! { <Calendar saved=saved /> }.into_any(),
                 t => {
                     let kind = if t == Tab::Festivals { Kind::Festival } else { Kind::Party };
-                    view! { <Browse feed=feed saved=saved kind=kind filters=filters /> }.into_any()
+                    view! { <Browse feed=feed saved=saved kind=kind filters=filters stored=stored /> }.into_any()
                 }
             }}
         </main>
@@ -195,7 +230,10 @@ fn Hero(feed: RwSignal<Option<Feed>>, theme: RwSignal<String>) -> impl IntoView 
                         view! {
                             <button
                                 aria-pressed=move || (theme.get() == value).to_string()
-                                on:click=move |_| theme.set(value.to_string())
+                                on:click=move |_| {
+                                    theme.set(value.to_string());
+                                    bridge::save_theme(value);
+                                }
                             >
                                 {label}
                             </button>
@@ -221,7 +259,13 @@ fn Hero(feed: RwSignal<Option<Feed>>, theme: RwSignal<String>) -> impl IntoView 
 }
 
 #[component]
-fn Browse(feed: RwSignal<Option<Feed>>, saved: RwSignal<Vec<Saved>>, kind: Kind, filters: Filters) -> impl IntoView {
+fn Browse(
+    feed: RwSignal<Option<Feed>>,
+    saved: RwSignal<Vec<Saved>>,
+    kind: Kind,
+    filters: Filters,
+    stored: RwSignal<Option<FilterSet>>,
+) -> impl IntoView {
     let Filters { from, to, country, genres } = filters;
     let limit = RwSignal::new(PAGE);
     let today = bridge::today();
@@ -268,11 +312,19 @@ fn Browse(feed: RwSignal<Option<Feed>>, saved: RwSignal<Vec<Saved>>, kind: Kind,
             m
         })
     });
-    let clear = move |_| {
-        from.set(String::new());
-        to.set(String::new());
-        country.set(String::new());
-        genres.set(Vec::new());
+    // Save remembers the filters on this device; Reset clears them and forgets the saved set.
+    let is_saved = move || stored.with(|s| s.as_ref() == Some(&filters.values()));
+    let untouched = move || stored.with(Option::is_none) && filters.values() == FilterSet::default();
+    let save_disabled = move || is_saved() || untouched();
+    let save = move |_| {
+        let f = filters.values();
+        bridge::store_json(bridge::FILTERS_KEY, &f);
+        stored.set(Some(f));
+    };
+    let reset = move |_| {
+        filters.set(FilterSet::default());
+        bridge::remove_key(bridge::FILTERS_KEY);
+        stored.set(None);
     };
     let page = move || shown.get().into_iter().take(limit.get()).collect::<Vec<_>>();
     let has_more = move || shown.with(Vec::len) > limit.get();
@@ -357,10 +409,15 @@ fn Browse(feed: RwSignal<Option<Feed>>, saved: RwSignal<Vec<Saved>>, kind: Kind,
                         .collect_view()}
                 </div>
             </details>
-            <p class="summary">
+            <div class="summary">
                 <span>{summary}</span>
-                <button class="ghost" on:click=clear>"Clear filters"</button>
-            </p>
+                <div class="filter-actions">
+                    <button class="ghost" class:done=is_saved disabled=save_disabled on:click=save>
+                        {move || if is_saved() { "✓ Filters saved" } else { "Save filters" }}
+                    </button>
+                    <button class="ghost" disabled=untouched on:click=reset>"Reset filters"</button>
+                </div>
+            </div>
         </section>
 
         <Show
@@ -373,7 +430,7 @@ fn Browse(feed: RwSignal<Option<Feed>>, saved: RwSignal<Vec<Saved>>, kind: Kind,
                     >
                         <div class="empty">
                             <p>{format!("No {} match these filters. Try a wider date range, another country or genre.", noun.1)}</p>
-                            <button class="ghost" on:click=clear>"Clear filters"</button>
+                            <button class="ghost" on:click=reset>"Reset filters"</button>
                         </div>
                     </Show>
                 }
