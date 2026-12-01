@@ -26,9 +26,10 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # Pinned: "latest" resolved to 0.19.1, whose old wasm-opt rejects current Rust WASM output.
       - uses: jetli/trunk-action@v0.5.0
         with:
-          version: latest
+          version: v0.22.2
       - id: pages
         uses: actions/configure-pages@v5
       # Start from the committed feed plus the live one: unchanged events skip their detail calls, and
