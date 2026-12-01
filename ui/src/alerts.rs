@@ -307,7 +307,7 @@ pub fn AlertsView() -> impl IntoView {
                     fallback=|| view! { <p class="empty">"Nothing yet. Follow artists or create alerts, and every scan (twice a day) checks for new events."</p> }
                 >
                     <ul class="hit-list">
-                        <For each=move || hits.get() key=|(e, _)| e.id.clone() let:hit>
+                        <For each=move || hits.get() key=|(e, _)| serde_json::to_string(e).unwrap_or_default() let:hit>
                             {
                                 let (e, why) = hit;
                                 let is_new = new_ids.with_value(|n| n.contains(&e.id));

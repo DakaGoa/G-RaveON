@@ -169,6 +169,7 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                         <div class="actions">
                             <SaveButton event=event.clone() saved=ctx.saved />
                             <button class="ghost" on:click=share>"Share"</button>
+                            <crate::admin::EditButton id=event.id.clone() />
                             <ExtLink url=e.url.clone() label=format!("Open on {source}") />
                         </div>
                         <div class="actions add-cal">

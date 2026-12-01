@@ -1,7 +1,7 @@
 //! The admin page (`#admin`): review and edit organiser submissions, edit or hide any event.
 //! Only the admin account sees it; the database refuses every admin action from anyone else.
-use crate::account::{Fields, FieldsForm};
-use crate::{bridge, cloud, ctx, fold, place, when, Ctx};
+use crate::account::{DialogShell, Fields, FieldsForm};
+use crate::{bridge, cloud, ctx, fold, place, when, Ctx, Dialog};
 use leptos::{prelude::*, task::spawn_local};
 use rave_core::Event;
 use serde_json::Value;
@@ -227,7 +227,7 @@ fn EventsEditor() -> impl IntoView {
         </label>
         <ul class="admin-list">
             <For each=move || results.get() key=|e| e.id.clone() let:e>
-                <EventRow event=e open=open edits=edits on_change=Callback::new(move |_| load_edits()) />
+                <EventRow event=e open=open on_change=Callback::new(move |_| load_edits()) />
             </For>
         </ul>
         <h3>"Edited and hidden events"</h3>
@@ -266,39 +266,13 @@ fn EventsEditor() -> impl IntoView {
 }
 
 #[component]
-fn EventRow(event: Event, open: RwSignal<Option<String>>, edits: RwSignal<Vec<cloud::Edit>>, on_change: Callback<()>) -> impl IntoView {
-    let ctx = ctx();
+fn EventRow(event: Event, open: RwSignal<Option<String>>, on_change: Callback<()>) -> impl IntoView {
     let id = event.id.clone();
     let is_open = {
         let id = id.clone();
         Signal::derive(move || open.with(|o| o.as_deref() == Some(id.as_str())))
     };
-    let f = Fields::from_event(&event);
-    let hidden = RwSignal::new(edits.with_untracked(|list| list.iter().any(|x| x.event_id == event.id && x.hidden)));
-    let message = RwSignal::new(None::<String>);
     let ev = event.clone();
-    let save = move |_| {
-        let data = match f.event_changes(&ev) {
-            Ok(d) => d,
-            Err(p) => {
-                message.set(Some(p.into()));
-                return;
-            }
-        };
-        let (id, hide) = (ev.id.clone(), hidden.get_untracked());
-        spawn_local(async move {
-            match cloud::save_override(ctx, &id, data, hide).await {
-                Ok(()) => {
-                    ctx.toast.set(Some(if hide { "Hidden for everyone." } else { "Saved. Everyone sees the new details now." }.into()));
-                    open.set(None);
-                    after_change(ctx);
-                    on_change.run(());
-                }
-                Err(e) => message.set(Some(e.to_string())),
-            }
-        });
-    };
-    let toggle_id = id.clone();
     view! {
         <li class=format!("admin-item hit f-{}", crate::fam_of(&event))>
             <div class="admin-item-head">
@@ -307,22 +281,100 @@ fn EventRow(event: Event, open: RwSignal<Option<String>>, edits: RwSignal<Vec<cl
                 <span class="place">{format!("{} ({})", place(&event), event.source)}</span>
             </div>
             <Show when=move || is_open.get() fallback=move || {
-                let id = toggle_id.clone();
+                let id = id.clone();
                 view! { <button class="ghost" on:click=move |_| open.set(Some(id.clone()))>"Edit"</button> }
             }>
-                <div class="form grid-form">
-                    <FieldsForm f=f />
-                    <label class="check wide">
-                        <input type="checkbox" prop:checked=move || hidden.get() on:change=move |ev| hidden.set(event_target_checked(&ev)) />
-                        "Hide this event for everyone"
-                    </label>
-                </div>
-                {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
-                <div class="actions">
-                    <button class="button" on:click=save.clone()>"Save"</button>
-                    <button class="ghost" on:click=move |_| open.set(None)>"Cancel"</button>
-                </div>
+                <EventEditor event=ev.clone() on_close=Callback::new(move |_| open.set(None)) on_saved=on_change />
             </Show>
         </li>
+    }
+}
+
+/// The admin form for one event: every detail plus "hide for everyone". Saving stores an override that
+/// everyone sees right away and that survives rescans.
+#[component]
+fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved: Option<Callback<()>>) -> impl IntoView {
+    let ctx = ctx();
+    let f = Fields::from_event(&event);
+    // Hidden events are left out of the feed, so an event shown here is visible.
+    let hidden = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let message = RwSignal::new(None::<String>);
+    let save = move |_| {
+        let data = match f.event_changes(&event) {
+            Ok(d) => d,
+            Err(p) => {
+                message.set(Some(p.into()));
+                return;
+            }
+        };
+        let (id, hide) = (event.id.clone(), hidden.get_untracked());
+        busy.set(true);
+        spawn_local(async move {
+            match cloud::save_override(ctx, &id, data, hide).await {
+                Ok(()) => {
+                    ctx.toast.set(Some(if hide { "Hidden for everyone." } else { "Saved. Everyone sees the new details now." }.into()));
+                    after_change(ctx);
+                    if let Some(cb) = on_saved {
+                        cb.run(());
+                    }
+                    on_close.run(());
+                }
+                Err(e) => message.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <div class="form grid-form">
+            <FieldsForm f=f />
+            <label class="check wide">
+                <input type="checkbox" prop:checked=move || hidden.get() on:change=move |ev| hidden.set(event_target_checked(&ev)) />
+                "Hide this event for everyone"
+            </label>
+        </div>
+        {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
+        <div class="actions">
+            <button class="button" disabled=move || busy.get() on:click=save>{move || if busy.get() { "Saving…" } else { "Save" }}</button>
+            <button class="ghost" on:click=move |_| on_close.run(())>"Cancel"</button>
+        </div>
+    }
+}
+
+/// "Edit" on event cards and event pages. Only the admin sees it.
+#[component]
+pub fn EditButton(id: String) -> impl IntoView {
+    let ctx = ctx();
+    view! {
+        <Show when=move || ctx.is_admin.get()>
+            {
+                let id = id.clone();
+                view! {
+                    <button class="ghost admin-edit" title="Edit this event (admin)" on:click=move |_| ctx.dialog.set(Dialog::EditEvent(id.clone()))>
+                        "Edit"
+                    </button>
+                }
+            }
+        </Show>
+    }
+}
+
+/// The admin edit form in a dialog, opened from an event card or page.
+#[component]
+pub fn EditEventDialog(id: String) -> impl IntoView {
+    let ctx = ctx();
+    let event = ctx.feed.with_untracked(|f| f.as_ref().and_then(|f| f.events.iter().find(|e| e.id == id).cloned()));
+    let close = Callback::new(move |_| ctx.dialog.set(Dialog::None));
+    view! {
+        <DialogShell title="Edit event">
+            {match event {
+                _ if !ctx.is_admin.get_untracked() => view! { <p class="hint">"Only the site's admin can edit events."</p> }.into_any(),
+                None => view! { <p class="hint">"This event is no longer in the list, so it can't be edited."</p> }.into_any(),
+                Some(e) => view! {
+                    <p class="hint">{format!("From {}. Your changes show for everyone right away and survive rescans.", e.source)}</p>
+                    <EventEditor event=e on_close=close />
+                }.into_any(),
+            }}
+        </DialogShell>
     }
 }

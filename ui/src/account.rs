@@ -6,7 +6,7 @@ use rave_core::{Event, FAMILIES, GENRES};
 use serde_json::{json, Value};
 
 #[component]
-fn DialogShell(title: &'static str, children: Children) -> impl IntoView {
+pub fn DialogShell(title: &'static str, children: Children) -> impl IntoView {
     let ctx = ctx();
     let close = move || ctx.dialog.set(Dialog::None);
     view! {

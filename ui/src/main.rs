@@ -48,11 +48,13 @@ enum Tab {
     Alerts,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Dialog {
     None,
     Account,
     Submit,
+    /// Admin: edit the event with this id.
+    EditEvent(String),
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -279,10 +281,11 @@ fn App() -> impl IntoView {
         if e.key() != "Escape" {
             return;
         }
-        if open_id.with_untracked(Option::is_some) {
-            bridge::close_event();
-        } else if ctx.dialog.get_untracked() != Dialog::None {
+        // Dialogs sit on top of an open event page, so they close first.
+        if ctx.dialog.with_untracked(|d| *d != Dialog::None) {
             ctx.dialog.set(Dialog::None);
+        } else if open_id.with_untracked(Option::is_some) {
+            bridge::close_event();
         } else if calendar_id.with_untracked(Option::is_some) {
             bridge::clear_and_close();
         }
@@ -357,6 +360,7 @@ fn App() -> impl IntoView {
         {move || match ctx.dialog.get() {
             Dialog::Account => Some(view! { <account::AccountDialog /> }.into_any()),
             Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),
+            Dialog::EditEvent(id) => Some(view! { <admin::EditEventDialog id=id /> }.into_any()),
             Dialog::None => None,
         }}
         <div class="toast" role="status" aria-live="polite" class:show=move || ctx.toast.with(Option::is_some)>
@@ -867,7 +871,7 @@ fn Browse(kind: Kind) -> impl IntoView {
                 }
             >
                 <div class="grid" class:fest={kind == Kind::Festival}>
-                    <For each=page key=|e| e.id.clone() let:e>
+                    <For each=page key=|e| serde_json::to_string(e).unwrap_or_default() let:e>
                         <EventCard event=e />
                     </For>
                 </div>
@@ -956,6 +960,7 @@ fn EventCard(event: Event) -> impl IntoView {
             <div class="actions">
                 <SaveButton event=event.clone() saved=ctx.saved />
                 <a class="link" href=href on:click=|_| bridge::mark_opened()>"Details"</a>
+                <admin::EditButton id=event.id.clone() />
             </div>
         </article>
     }
