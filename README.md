@@ -61,3 +61,17 @@ cargo tauri android build --apk --target aarch64         # Android APK (needs ND
 ```
 
 The website deploys to GitHub Pages through `.github/workflows/scan-and-deploy.yml` every 12h. Turn on Pages with "GitHub Actions" as the source.
+
+### Home-PC scan
+
+urbanbug.net and onlyclubbing.com refuse GitHub's cloud servers, so CI can only keep their last known
+events. `scripts/scheduled-scan.ps1` scans from a home PC at 06:00 and 18:00 and pushes the feed, which
+redeploys the site. It works in its own clone under `%LOCALAPPDATA%\G-RaveON` and logs to `scan.log` there.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\scheduled-scan.ps1             # first run: clone, build, scan, push
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\G-RaveON\repo\scripts\scheduled-scan.ps1" -Install    # schedule it
+```
+
+Remove it with `-Uninstall`. Its commits only touch `ui/public/events.json`, so run `git pull` before pushing
+your own work.
