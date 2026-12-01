@@ -147,7 +147,16 @@ fn ctx() -> Ctx {
 }
 
 fn main() {
-    console_error_panic_hook::set_once();
+    // Internal errors are shown on the page (not only in the console), so people can report them.
+    std::panic::set_hook(Box::new(|info| {
+        console_error_panic_hook::hook(info);
+        let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+        if let (Some(body), Ok(el)) = (doc.body(), doc.create_element("div")) {
+            el.set_class_name("crash");
+            el.set_text_content(Some(&format!("G-RaveON hit an internal error. Please reload the page and tell us: {info}")));
+            let _ = body.append_child(&el);
+        }
+    }));
     leptos::mount::mount_to_body(App);
 }
 

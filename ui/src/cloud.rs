@@ -278,6 +278,17 @@ pub fn install_sync(ctx: Ctx) {
             spawn_local(async move { push(ctx, synced, saved, follows, searches).await });
         }
     });
+
+    // Safety net: coming back to the tab uploads anything still pending.
+    let _ = window_event_listener(leptos::ev::focus, move |_| {
+        if ready.get_untracked() {
+            spawn_local(push_current(ctx, synced));
+        }
+    });
+}
+
+async fn push_current(ctx: Ctx, synced: StoredValue<Synced, LocalStorage>) {
+    push(ctx, synced, ctx.saved.get_untracked(), ctx.follows.get_untracked(), ctx.searches.get_untracked()).await
 }
 
 async fn pull(ctx: Ctx, ready: RwSignal<bool>, synced: StoredValue<Synced, LocalStorage>) {
@@ -346,7 +357,9 @@ async fn pull(ctx: Ctx, ready: RwSignal<bool>, synced: StoredValue<Synced, Local
         }
     });
     synced.set_value(server);
-    ready.set(true); // the push effect now uploads whatever only this device had
+    ready.set(true);
+    // Upload whatever only this device had, directly rather than through the change watcher.
+    push_current(ctx, synced).await;
 }
 
 /// Uploads everything on this device to the account ("Sync now"), reporting what happened.
