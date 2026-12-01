@@ -31,12 +31,68 @@ pub struct Event {
     /// Source's last-modified stamp; lets the scanner skip unchanged events.
     #[serde(default)]
     pub modified: String,
+    /// Venue name / address as the source gives it.
+    #[serde(default)]
+    pub venue: String,
+    #[serde(default)]
+    pub lat: Option<f64>,
+    #[serde(default)]
+    pub lon: Option<f64>,
+    #[serde(default)]
+    pub lineup: String,
+    /// Organiser's description (shortened).
+    #[serde(default)]
+    pub info: String,
+    /// Entry fee / price range as text.
+    #[serde(default)]
+    pub fee: String,
 }
+
+/// Bump when `Event` gains fields, so scanners refetch details instead of reusing old events.
+pub const FEED_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Feed {
+    #[serde(default)]
+    pub version: u32,
     pub scanned_at: String,
     pub events: Vec<Event>,
+    /// "url|lastmod" of crawled pages that held no upcoming electronic event, so they aren't refetched.
+    #[serde(default)]
+    pub skipped: Vec<String>,
+}
+
+/// Genre tags that mark a concert / non-electronic event.
+const NOT_ELECTRONIC: &[&str] = &[
+    "rock", "pop", "hip hop", "hip-hop", "rap", "indie", "metal", "jazz", "folk", "country", "punk", "reggae",
+    "blues", "soul", "funk", "classical", "latin", "r&b", "americana", "singer-songwriter", "acoustic", "schlager",
+];
+
+/// Source genre tags lean electronic: at least as many techno/house/trance/psy tags as concert-genre tags.
+pub fn mostly_electronic(tags: &[String]) -> bool {
+    let electronic = tags.iter().filter(|t| !classify(t).is_empty()).count();
+    let other = tags
+        .iter()
+        .filter(|t| {
+            let t = t.to_lowercase();
+            NOT_ELECTRONIC.iter().any(|n| has_word(&t, n))
+        })
+        .count();
+    electronic > 0 && electronic >= other
+}
+
+impl Event {
+    /// What to look up on a map: the address when known, else coordinates.
+    pub fn map_query(&self) -> String {
+        let text: Vec<&str> = [self.venue.as_str(), self.city.as_str(), self.country.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        match (self.lat, self.lon) {
+            (Some(lat), Some(lon)) if self.city.is_empty() => format!("{lat},{lon}"),
+            _ => text.join(", "),
+        }
+    }
 }
 
 /// Umbrella genres; filtering by one also matches its subgenres.
@@ -162,6 +218,16 @@ mod tests {
         assert_eq!(days_in_month(2028, 2), 29);
         assert_eq!(days_in_month(2100, 2), 28);
         assert_eq!(days_in_month(2026, 11), 30);
+    }
+
+    #[test]
+    fn electronic_vs_concert_tags() {
+        let tags = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(mostly_electronic(&tags(&["Techno", "House", "Boutique/Intimate"])));
+        assert!(mostly_electronic(&tags(&["Trance"])));
+        assert!(!mostly_electronic(&tags(&["Rock", "Pop", "Indie", "Techno"])));
+        assert!(!mostly_electronic(&tags(&["Hip Hop"])));
+        assert!(!mostly_electronic(&[]));
     }
 
     #[test]

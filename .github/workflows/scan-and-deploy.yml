@@ -38,6 +38,7 @@ jobs:
         run: cargo run --release -p rave-core --features scan --bin scan -- ui/public/events.json
         env:
           TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
+          SKIDDLE_API_KEY: ${{ secrets.SKIDDLE_API_KEY }}
       - name: Build website
         working-directory: ui
         run: trunk build --release --public-url ./

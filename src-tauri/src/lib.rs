@@ -1,6 +1,9 @@
 ﻿//! G-RaveON native app (Windows + Android): scans the internet every 12h and fires reminders for saved events.
 use chrono::{DateTime, Utc};
-use rave_core::{scan::scan, Feed};
+use rave_core::{
+    scan::{scan, Keys},
+    Feed,
+};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -81,8 +84,9 @@ async fn sync_reminders(app: AppHandle, reminders: Vec<Reminder>) -> Result<(), 
 
 async fn refresh(app: &AppHandle) -> Feed {
     let prev = app.state::<Store>().feed.lock().unwrap().clone();
-    // Optional Ticketmaster key, baked in at build time.
-    let feed = scan(&prev, option_env!("TICKETMASTER_API_KEY")).await;
+    // Optional source keys, baked in at build time.
+    let keys = Keys { ticketmaster: option_env!("TICKETMASTER_API_KEY"), skiddle: option_env!("SKIDDLE_API_KEY") };
+    let feed = scan(&prev, keys).await;
     let path = cache_path(app);
     let saved = std::fs::create_dir_all(path.parent().expect("parent"))
         .and_then(|_| std::fs::write(&path, serde_json::to_string(&feed).expect("serialize")));
@@ -166,10 +170,13 @@ pub fn run() {
         .manage(Store::default())
         .setup(|app| {
             let handle = app.handle().clone();
-            if let Some(feed) = std::fs::read_to_string(cache_path(&handle))
+            // Start from the last scan, or on first launch from the feed bundled at build time, so the
+            // first scan only refetches what changed instead of crawling every source page again.
+            let feed = std::fs::read_to_string(cache_path(&handle))
                 .ok()
                 .and_then(|s| serde_json::from_str::<Feed>(&s).ok())
-            {
+                .or_else(|| serde_json::from_str::<Feed>(include_str!("../../ui/public/events.json")).ok());
+            if let Some(feed) = feed {
                 *app.state::<Store>().feed.lock().unwrap() = feed;
             }
             spawn_scanner(handle.clone());

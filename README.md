@@ -18,12 +18,23 @@ Two tabs, **Parties** and **Festivals**, can be filtered by date, genre (Hard Te
 
 **Sources**
 
-- [Goabase](https://www.goabase.net/api/party/): public API, no key needed. Covers Goa and psytrance parties and festivals.
-- [Ticketmaster Discovery API](https://developer.ticketmaster.com/): optional. It adds techno, house and trance events. Get a free key, then set `TICKETMASTER_API_KEY`:
-  - as a repository secret, for the website;
-  - as an environment variable when building the apps (it is compiled into the binary).
+| Source | Access | Coverage |
+| --- | --- | --- |
+| [Goabase](https://www.goabase.net/api/party/) | public API | Goa / psytrance parties and festivals worldwide |
+| [Festival Abroad](https://www.festivalabroad.com/) | schema.org data on public pages; only its techno, tech-house, house and melodic lists | festivals worldwide |
+| [Urban BUG](https://urbanbug.net/) | schema.org data on public pages; parties and festivals, never its concerts list | Serbia |
+| [Only Clubbing](https://onlyclubbing.com/) | public WordPress event list + page data | Serbia and the ex-Yu region |
+| [Ticketmaster](https://developer.ticketmaster.com/) | free key `TICKETMASTER_API_KEY` | ~30 countries |
+| [Skiddle](https://www.skiddle.com/api/) | free key `SKIDDLE_API_KEY` (non-commercial) | UK and Europe |
 
-Only events matching at least one genre in `core/src/lib.rs` are kept. To add a genre, add a line there.
+Keys go in as repository secrets (website) or environment variables when building the apps (compiled in).
+Page-based sources are read politely: an honest user agent, 3 requests at a time, and only pages that
+changed since the last scan (sitemap dates / known event pages).
+
+Only electronic events are kept: an event needs at least one genre from `core/src/lib.rs`, and events
+whose own genre tags lean to rock, pop, hip-hop, indie and the like are dropped. The same night listed by
+two sources is merged into one entry. afisha.rs is not scanned (it blocks automated requests) and
+clubber.rs has no dated event listings.
 
 **Reminders**
 

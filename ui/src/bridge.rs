@@ -181,6 +181,76 @@ pub fn wide_screen() -> bool {
     window().inner_width().ok().and_then(|v| v.as_f64()).is_some_and(|w| w > 720.0)
 }
 
+thread_local! {
+    /// The open event was pushed by a click here, so closing can just go back in history.
+    static OPENED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Event id from a `#event=<id>` link (shareable on the website).
+pub fn hash_event() -> Option<String> {
+    let hash = window().location().hash().ok()?;
+    let id = hash.strip_prefix("#event=")?;
+    let id: String = js_sys::decode_uri_component(id).ok()?.into();
+    if id.is_empty() {
+        OPENED_HERE.with(|o| o.set(false));
+        return None;
+    }
+    Some(id)
+}
+
+pub fn event_href(id: &str) -> String {
+    format!("#event={}", String::from(js_sys::encode_uri_component(id)))
+}
+
+pub fn mark_opened() {
+    OPENED_HERE.with(|o| o.set(true));
+}
+
+pub fn close_event() {
+    if OPENED_HERE.with(|o| o.replace(false)) {
+        if let Ok(h) = window().history() {
+            let _ = h.back();
+            return;
+        }
+    }
+    let _ = window().location().set_hash("");
+}
+
+pub fn encode(text: &str) -> String {
+    js_sys::encode_uri_component(text).into()
+}
+
+pub fn lock_scroll(lock: bool) {
+    if let Some(body) = window().document().and_then(|d| d.body()) {
+        let _ = body.class_list().toggle_with_force("noscroll", lock);
+    }
+}
+
+const THEME_KEY: &str = "graveon.theme";
+
+pub fn load_theme() -> String {
+    window()
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|s| s.get_item(THEME_KEY).ok().flatten())
+        .filter(|t| t == "dark" || t == "uv")
+        .unwrap_or_else(|| "uv".into())
+}
+
+pub fn apply_theme(theme: &str) {
+    let Some(doc) = window().document() else { return };
+    if let Some(root) = doc.document_element() {
+        let _ = root.set_attribute("data-theme", theme);
+    }
+    if let Ok(Some(meta)) = doc.query_selector("meta[name=theme-color]") {
+        let _ = meta.set_attribute("content", if theme == "dark" { "#000000" } else { "#0d0524" });
+    }
+    if let Ok(Some(store)) = window().local_storage() {
+        let _ = store.set_item(THEME_KEY, theme);
+    }
+}
+
 pub fn reduced_motion() -> bool {
     window()
         .match_media("(prefers-reduced-motion: reduce)")
