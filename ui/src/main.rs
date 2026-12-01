@@ -189,6 +189,31 @@ fn App() -> impl IntoView {
     cloud::install_sync(ctx);
     alerts::install_notifier(ctx);
 
+    // Other tabs of the site: pick up their sign-in, saves, follows and alerts, so every tab
+    // syncs the same data (a tab opened before signing in would otherwise never upload).
+    let _ = window_event_listener(ev::storage, move |e| match e.key().as_deref() {
+        Some("graveon.session.v1") => ctx.session.set(cloud::load_session()),
+        Some("graveon.saved.v1") => {
+            let v: Vec<Saved> = bridge::load_saved().unwrap_or_default();
+            if saved.with_untracked(|s| *s != v) {
+                saved.set(v);
+            }
+        }
+        Some(alerts::FOLLOWS_KEY) => {
+            let v: Vec<String> = bridge::load_json(alerts::FOLLOWS_KEY).unwrap_or_default();
+            if ctx.follows.with_untracked(|f| *f != v) {
+                ctx.follows.set(v);
+            }
+        }
+        Some(alerts::SEARCHES_KEY) => {
+            let v: Vec<alerts::Search> = bridge::load_json(alerts::SEARCHES_KEY).unwrap_or_default();
+            if ctx.searches.with_untracked(|s| *s != v) {
+                ctx.searches.set(v);
+            }
+        }
+        _ => {}
+    });
+
     Effect::new(move |_| bridge::apply_theme(&theme.get()));
     Effect::new(move |_| ctx.follows.with(|f| bridge::store_json(alerts::FOLLOWS_KEY, f)));
     Effect::new(move |_| ctx.searches.with(|s| bridge::store_json(alerts::SEARCHES_KEY, s)));

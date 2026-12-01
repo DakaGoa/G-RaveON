@@ -349,6 +349,34 @@ async fn pull(ctx: Ctx, ready: RwSignal<bool>, synced: StoredValue<Synced, Local
     ready.set(true); // the push effect now uploads whatever only this device had
 }
 
+/// Uploads everything on this device to the account ("Sync now"), reporting what happened.
+pub async fn sync_now(ctx: Ctx) -> Result<String, ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Please sign in again.".into() })?;
+    let t = Some(s.access_token.as_str());
+    let merge = Some("resolution=merge-duplicates,return=minimal");
+    let (saved, follows, searches) = (ctx.saved.get_untracked(), ctx.follows.get_untracked(), ctx.searches.get_untracked());
+    if !saved.is_empty() {
+        let rows: Vec<Value> = saved.iter().map(|x| json!({ "user_id": s.user_id, "event_id": x.event.id, "event": x.event, "remind_h": x.remind_h })).collect();
+        call("POST", "/rest/v1/saved_events", Some(json!(rows)), t, merge).await?;
+    }
+    if !follows.is_empty() {
+        let rows: Vec<Value> = follows.iter().map(|a| json!({ "user_id": s.user_id, "artist": a })).collect();
+        call("POST", "/rest/v1/follows", Some(json!(rows)), t, merge).await?;
+    }
+    if !searches.is_empty() {
+        let rows: Vec<Value> = searches.iter().map(|x| json!({ "user_id": s.user_id, "name": x.name, "filters": x.filters })).collect();
+        call("POST", "/rest/v1/searches", Some(json!(rows)), t, merge).await?;
+    }
+    let on_server = call("GET", "/rest/v1/saved_events?select=event_id", None, t, None).await?.as_array().map_or(0, Vec::len);
+    Ok(format!(
+        "Synced. Your account now has {on_server} saved {} (this device: {} saved, {} artists, {} alerts).",
+        if on_server == 1 { "event" } else { "events" },
+        saved.len(),
+        follows.len(),
+        searches.len()
+    ))
+}
+
 async fn push(ctx: Ctx, synced: StoredValue<Synced, LocalStorage>, saved: Vec<Saved>, follows: Vec<String>, searches: Vec<Search>) {
     let Some(s) = fresh(ctx).await else { return };
     let t = Some(s.access_token.as_str());
@@ -370,29 +398,31 @@ async fn push(ctx: Ctx, synced: StoredValue<Synced, LocalStorage>, saved: Vec<Sa
     });
     let in_list = |items: &[String]| format!("in.({})", items.iter().map(|i| format!("\"{}\"", i.replace('"', "\\\""))).collect::<Vec<_>>().join(","));
     let merge = Some("resolution=merge-duplicates,return=minimal");
-    let mut ok = true;
+    let mut results = Vec::new();
     if !up_saved.is_empty() {
         let rows: Vec<Value> = up_saved.iter().map(|x| json!({ "user_id": uid, "event_id": x.event.id, "event": x.event, "remind_h": x.remind_h })).collect();
-        ok &= call("POST", "/rest/v1/saved_events", Some(json!(rows)), t, merge).await.is_ok();
+        results.push(call("POST", "/rest/v1/saved_events", Some(json!(rows)), t, merge).await);
     }
     if !del_saved.is_empty() {
-        ok &= call("DELETE", &format!("/rest/v1/saved_events?event_id={}", bridge::encode(&in_list(&del_saved))), None, t, None).await.is_ok();
+        results.push(call("DELETE", &format!("/rest/v1/saved_events?event_id={}", bridge::encode(&in_list(&del_saved))), None, t, None).await);
     }
     if !up_follow.is_empty() {
         let rows: Vec<Value> = up_follow.iter().map(|a| json!({ "user_id": uid, "artist": a })).collect();
-        ok &= call("POST", "/rest/v1/follows", Some(json!(rows)), t, merge).await.is_ok();
+        results.push(call("POST", "/rest/v1/follows", Some(json!(rows)), t, merge).await);
     }
     if !del_follow.is_empty() {
-        ok &= call("DELETE", &format!("/rest/v1/follows?artist={}", bridge::encode(&in_list(&del_follow))), None, t, None).await.is_ok();
+        results.push(call("DELETE", &format!("/rest/v1/follows?artist={}", bridge::encode(&in_list(&del_follow))), None, t, None).await);
     }
     if !up_search.is_empty() {
         let rows: Vec<Value> = up_search.iter().map(|x| json!({ "user_id": uid, "name": x.name, "filters": x.filters })).collect();
-        ok &= call("POST", "/rest/v1/searches", Some(json!(rows)), t, merge).await.is_ok();
+        results.push(call("POST", "/rest/v1/searches", Some(json!(rows)), t, merge).await);
     }
     if !del_search.is_empty() {
-        ok &= call("DELETE", &format!("/rest/v1/searches?name={}", bridge::encode(&in_list(&del_search))), None, t, None).await.is_ok();
+        results.push(call("DELETE", &format!("/rest/v1/searches?name={}", bridge::encode(&in_list(&del_search))), None, t, None).await);
     }
-    if ok {
-        synced.set_value(now);
+    match results.into_iter().find_map(Result::err) {
+        None => synced.set_value(now),
+        // Not silent: the person should know their change isn't in the account yet.
+        Some(e) => ctx.toast.set(Some(format!("Couldn't save that to your account: {e}"))),
     }
 }

@@ -166,6 +166,14 @@ fn SignedIn() -> impl IntoView {
             <Review />
         </Show>
         <div class="actions">
+            <button class="ghost" on:click=move |_| spawn_local(async move {
+                ctx.toast.set(Some("Syncing…".into()));
+                let msg = match cloud::sync_now(ctx).await {
+                    Ok(m) => m,
+                    Err(e) => format!("Sync failed: {e}"),
+                };
+                ctx.toast.set(Some(msg));
+            })>"Sync now"</button>
             <button class="ghost" on:click=move |_| { ctx.dialog.set(Dialog::Submit); }>"Submit an event"</button>
             <button class="ghost" on:click=move |_| spawn_local(async move { cloud::sign_out(ctx).await; ctx.toast.set(Some("Signed out. Your data stays on this device.".into())); })>"Sign out"</button>
         </div>
