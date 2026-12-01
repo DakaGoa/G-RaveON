@@ -1,4 +1,5 @@
 mod account;
+mod admin;
 mod alerts;
 mod bridge;
 mod cloud;
@@ -140,6 +141,11 @@ struct Ctx {
     /// Events from a shared calendar, so their pages open too.
     extra: RwSignal<Vec<Event>>,
     toast: RwSignal<Option<String>>,
+    /// Bumped to reload the feed (with live submissions and admin edits).
+    refresh: RwSignal<u32>,
+    is_admin: RwSignal<bool>,
+    /// Submissions waiting for review (admin only).
+    pending: RwSignal<u32>,
 }
 
 fn ctx() -> Ctx {
@@ -184,15 +190,29 @@ fn App() -> impl IntoView {
         here: RwSignal::new(None),
         extra: RwSignal::new(Vec::new()),
         toast: RwSignal::new(None),
+        refresh: RwSignal::new(0),
+        is_admin: RwSignal::new(false),
+        pending: RwSignal::new(0),
     };
     provide_context(ctx);
     let feed = ctx.feed;
     let saved = ctx.saved;
     let theme = RwSignal::new(bridge::load_theme());
 
-    let reload = move || spawn_local(async move { feed.set(Some(bridge::load_feed().await)) });
-    reload();
-    bridge::on_feed_updated(reload);
+    // The scanned feed first (fast), then approved submissions and admin edits straight from the backend.
+    Effect::new(move |_| {
+        ctx.refresh.track();
+        spawn_local(async move {
+            let mut f = bridge::load_feed().await;
+            if feed.with_untracked(Option::is_none) {
+                feed.set(Some(f.clone()));
+            }
+            cloud::apply_live(&mut f).await;
+            feed.set(Some(f));
+        });
+    });
+    bridge::on_feed_updated(move || ctx.refresh.update(|n| *n += 1));
+    install_admin_watch(ctx);
     bridge::register_service_worker();
     spawn_local(cloud::finish_redirect_sign_in(ctx));
     cloud::install_sync(ctx);
@@ -245,12 +265,15 @@ fn App() -> impl IntoView {
         }
     });
 
-    // The open event / shared calendar live in the URL (#event=…, #calendar=…): shareable, and Back closes.
+    // The open event / shared calendar / admin page live in the URL (#event=…, #calendar=…, #admin):
+    // shareable, and Back closes them.
     let open_id = RwSignal::new(bridge::hash_event());
     let calendar_id = RwSignal::new(bridge::hash_param("calendar"));
+    let on_admin = RwSignal::new(bridge::hash_is("admin"));
     let _ = window_event_listener(ev::hashchange, move |_| {
         open_id.set(bridge::hash_event());
         calendar_id.set(bridge::hash_param("calendar"));
+        on_admin.set(bridge::hash_is("admin"));
     });
     let _ = window_event_listener(ev::keydown, move |e| {
         if e.key() != "Escape" {
@@ -303,22 +326,26 @@ fn App() -> impl IntoView {
 
     view! {
         <Hero theme=theme />
-        <nav class="tabs" role="tablist" aria-label="Sections">
-            <TabButton me=Tab::Parties label="Parties" count=parties />
-            <TabButton me=Tab::Festivals label="Festivals" count=festivals />
-            <TabButton me=Tab::Calendar label="Calendar" count=saved_n />
-            <TabButton me=Tab::Alerts label="Alerts" count=alerts_new />
-        </nav>
-        <main class="wrap">
-            {move || match ctx.tab.get() {
-                Tab::Calendar => view! { <Calendar saved=saved /> }.into_any(),
-                Tab::Alerts => view! { <alerts::AlertsView /> }.into_any(),
-                t => {
-                    let kind = if t == Tab::Festivals { Kind::Festival } else { Kind::Party };
-                    view! { <Browse kind=kind /> }.into_any()
-                }
-            }}
-        </main>
+        <Show when=move || on_admin.get() fallback=move || view! {
+            <nav class="tabs" role="tablist" aria-label="Sections">
+                <TabButton me=Tab::Parties label="Parties" count=parties />
+                <TabButton me=Tab::Festivals label="Festivals" count=festivals />
+                <TabButton me=Tab::Calendar label="Calendar" count=saved_n />
+                <TabButton me=Tab::Alerts label="Alerts" count=alerts_new />
+            </nav>
+            <main class="wrap">
+                {move || match ctx.tab.get() {
+                    Tab::Calendar => view! { <Calendar saved=saved /> }.into_any(),
+                    Tab::Alerts => view! { <alerts::AlertsView /> }.into_any(),
+                    t => {
+                        let kind = if t == Tab::Festivals { Kind::Festival } else { Kind::Party };
+                        view! { <Browse kind=kind /> }.into_any()
+                    }
+                }}
+            </main>
+        }>
+            <admin::AdminPage />
+        </Show>
         <footer class="foot wrap">
             <p>"Event data from " {credits} ". Check the organiser's page before you travel."</p>
             <p>
@@ -336,6 +363,96 @@ fn App() -> impl IntoView {
             {move || ctx.toast.get()}
         </div>
     }
+}
+
+const ADMIN_SEEN_KEY: &str = "graveon.admin-notified.v1";
+
+/// Admin only: keeps the "waiting for review" count fresh (on sign-in, every 2 minutes, on returning to
+/// the tab) and notifies when it grows.
+fn install_admin_watch(ctx: Ctx) {
+    let check = move || {
+        spawn_local(async move {
+            if !ctx.is_admin.get_untracked() {
+                return;
+            }
+            let Some(n) = cloud::pending_count(ctx).await else { return };
+            ctx.pending.set(n);
+            let told: u32 = bridge::load_json(ADMIN_SEEN_KEY).unwrap_or(0);
+            if n > told {
+                let msg = if n == 1 { "1 event is waiting for your approval".to_string() } else { format!("{n} events are waiting for your approval") };
+                bridge::notify(&msg, "Open G-RaveON's admin page to review.");
+                ctx.toast.set(Some(format!("{msg}. Open Admin to review.")));
+            }
+            bridge::store_json(ADMIN_SEEN_KEY, &n);
+        })
+    };
+    // Who is signed in decides whether this device is the admin's.
+    Effect::new(move |_| {
+        if ctx.session.with(Option::is_some) {
+            spawn_local(async move {
+                if let Ok(p) = cloud::profile(ctx).await {
+                    ctx.is_admin.set(p.is_admin);
+                }
+            });
+        } else {
+            ctx.is_admin.set(false);
+            ctx.pending.set(0);
+        }
+    });
+    Effect::new(move |_| {
+        if ctx.is_admin.get() {
+            check();
+        }
+    });
+    let _ = window_event_listener(ev::focus, move |_| check());
+    spawn_local(async move {
+        loop {
+            bridge::sleep(120_000).await;
+            check();
+        }
+    });
+}
+
+/// "Update now" on the website: asks for a fresh scan, then refreshes the page's data once it is out.
+async fn update_now(ctx: Ctx, busy: RwSignal<bool>) {
+    busy.set(true);
+    ctx.refresh.update(|n| *n += 1); // approved submissions and admin edits right away
+    let before = ctx.feed.with_untracked(|f| f.as_ref().map(|f| f.scanned_at.clone()).unwrap_or_default());
+    let wait = match cloud::request_scan().await {
+        cloud::ScanAnswer::Started => {
+            ctx.toast.set(Some("Update started. New events arrive in about 5 minutes; this page refreshes by itself.".into()));
+            true
+        }
+        cloud::ScanAnswer::Recent(m) if m < 15 => {
+            ctx.toast.set(Some(format!("An update started {m} min ago. New events arrive shortly; this page refreshes by itself.")));
+            true
+        }
+        cloud::ScanAnswer::Recent(m) => {
+            ctx.toast.set(Some(format!("Events were updated {m} min ago. You can update again in {} min.", (30 - m).max(1))));
+            false
+        }
+        cloud::ScanAnswer::NotConfigured => {
+            ctx.toast.set(Some("Refreshed. Rescanning on demand isn't switched on yet.".into()));
+            false
+        }
+        cloud::ScanAnswer::Failed(e) => {
+            ctx.toast.set(Some(format!("Couldn't start an update: {e}")));
+            false
+        }
+    };
+    if wait {
+        // The scan and deploy take a few minutes: check for the new feed every 40 s, for up to 12 minutes.
+        for _ in 0..18 {
+            bridge::sleep(40_000).await;
+            let f = bridge::load_feed().await;
+            if !f.scanned_at.is_empty() && f.scanned_at != before {
+                ctx.refresh.update(|n| *n += 1);
+                ctx.toast.set(Some(format!("Updated: {} events.", f.events.len())));
+                break;
+            }
+        }
+    }
+    busy.set(false);
 }
 
 #[component]
@@ -374,12 +491,14 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
     let scan = move |_| {
         scanning.set(true);
         spawn_local(async move {
-            if let Some(f) = bridge::scan_now().await {
+            if let Some(mut f) = bridge::scan_now().await {
+                cloud::apply_live(&mut f).await;
                 feed.set(Some(f));
             }
             scanning.set(false);
         });
     };
+    let updating = RwSignal::new(false);
     let installable = RwSignal::new(false);
     bridge::on_install_available(move || installable.set(true));
     let status = move || {
@@ -396,6 +515,12 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
             <div class="top-bar">
                 <Show when=move || installable.get()>
                     <button class="pill" on:click=move |_| { bridge::install(); installable.set(false); }>"Install app"</button>
+                </Show>
+                <Show when=move || ctx.is_admin.get()>
+                    <a class="pill admin-link" href="#admin" title="Review submissions and edit events">
+                        "Admin"
+                        <span class="badge" class:zero=move || ctx.pending.get() == 0>{move || ctx.pending.get()}</span>
+                    </a>
                 </Show>
                 <button class="pill" on:click=move |_| ctx.dialog.set(Dialog::Account)>{account_label}</button>
                 <div class="theme-switch" role="group" aria-label="Theme">
@@ -423,7 +548,16 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
                 <p class="status">
                     <span class="pulse" aria-hidden="true"></span>
                     {status}
-                    <Show when=bridge::is_app>
+                    <Show when=bridge::is_app fallback=move || view! {
+                        <button
+                            class="ghost"
+                            disabled=move || updating.get()
+                            title="Look for new events now instead of waiting for the next 12-hour scan"
+                            on:click=move |_| spawn_local(update_now(ctx, updating))
+                        >
+                            {move || if updating.get() { "Updating…" } else { "Update now" }}
+                        </button>
+                    }>
                         <button class="ghost" disabled=move || scanning.get() on:click=scan>
                             {move || if scanning.get() { "Scanning…" } else { "Scan now" }}
                         </button>

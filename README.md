@@ -14,7 +14,12 @@ Two tabs, **Parties** and **Festivals**, can be filtered by date, genre (Hard Te
 - Event pages with flyer, line-up, weather forecast, Google map, share, add to Google Calendar / .ics
 - Follow artists and save searches as alerts; new matches raise a notification after each scan
 - Accounts (optional): calendar, follows and alerts sync across devices, "people going" counts, shareable public calendar
-- Organisers submit events; the admin approves them in the account dialog, and approved events join the next scan
+- Organisers submit events. The admin reviews them on a separate admin page (`#admin`, visible only to the admin
+  account): edit, approve or reject, with a badge and a notification when new ones are waiting. Approved events
+  and admin edits show for everyone right away and survive rescans; the admin can also hide any event
+- **Update now** on the website asks for a fresh scan instead of waiting for the 12-hour one (at most one per
+  30 minutes for everyone); the page refreshes itself when the new events are out
+- Times are shown and entered in 24-hour format
 - Installable website that works offline (PWA)
 
 ## Accounts backend (Supabase)
@@ -24,6 +29,11 @@ submitters are never readable by the public, and approving submissions is admin-
 Supabase dashboard (Authentication → URL Configuration): set **Site URL** to the website address so
 confirmation emails link back to it. Make an account admin with
 `update public.profiles set is_admin = true where id = '<user id>';`.
+
+**Update now** runs through the Edge Function `request-scan`, which starts the `scan-and-deploy` GitHub workflow.
+It needs a GitHub token: create a fine-grained personal access token for the `G-RaveON` repository only, with
+**Actions: Read and write**, and add it in Supabase (Edge Functions → Secrets) as `GITHUB_TOKEN`. Until then the
+button only reloads approved events and edits.
 
 ## How it works
 

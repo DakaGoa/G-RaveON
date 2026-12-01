@@ -50,7 +50,11 @@ pub async fn load_feed() -> Feed {
 }
 
 async fn fetch_feed(url: &str) -> Option<Feed> {
-    let resp: web_sys::Response = JsFuture::from(window().fetch_with_str(url)).await.ok()?.dyn_into().ok()?;
+    // Revalidate with the server each time, so a fresh scan shows up as soon as it is deployed.
+    let init = web_sys::RequestInit::new();
+    init.set_cache(web_sys::RequestCache::NoCache);
+    let req = web_sys::Request::new_with_str_and_init(url, &init).ok()?;
+    let resp: web_sys::Response = JsFuture::from(window().fetch_with_request(&req)).await.ok()?.dyn_into().ok()?;
     if !resp.ok() {
         return None;
     }
@@ -225,6 +229,33 @@ pub fn hash_param(key: &str) -> Option<String> {
         let (k, v) = kv.split_once('=')?;
         (k == key).then(|| js_sys::decode_uri_component(v).ok().map(String::from)).flatten()
     })
+}
+
+/// The URL fragment is exactly `#<name>` (e.g. `#admin`).
+pub fn hash_is(name: &str) -> bool {
+    window().location().hash().ok().is_some_and(|h| h.strip_prefix('#') == Some(name))
+}
+
+pub async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
+/// Some(true) allowed, Some(false) blocked, None not decided yet (website); apps always notify.
+pub fn notifications_allowed() -> Option<bool> {
+    if is_app() {
+        return Some(true);
+    }
+    if !js_sys::Reflect::has(&window(), &"Notification".into()).unwrap_or(false) {
+        return Some(false);
+    }
+    match Notification::permission() {
+        NotificationPermission::Granted => Some(true),
+        NotificationPermission::Denied => Some(false),
+        _ => None,
+    }
 }
 
 /// Closes whatever the fragment opened (a shared calendar).

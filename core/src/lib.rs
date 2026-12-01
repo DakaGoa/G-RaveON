@@ -185,6 +185,77 @@ pub fn days_in_month(y: i32, m: u32) -> u32 {
     }
 }
 
+/// "2026-12-03T20:00:00+01:00" -> "2026-12-03T20:00" (sources give venue-local wall time).
+pub fn wall(iso: &str) -> Option<String> {
+    iso.get(..16).filter(|w| w.as_bytes().get(10) == Some(&b'T')).map(String::from)
+}
+
+/// Trimmed, CRLF-free, at most `max` characters.
+pub fn clip(text: &str, max: usize) -> String {
+    let t = text.replace("\r\n", "\n").replace('\r', "\n");
+    let t = t.trim();
+    if t.chars().count() <= max {
+        return t.to_string();
+    }
+    let mut cut: String = t.chars().take(max).collect();
+    cut.push('…');
+    cut
+}
+
+/// An approved organiser submission (a backend row) -> Event. Used by the scanner and by the
+/// apps/website, which show approved submissions immediately instead of after the next scan.
+pub fn community_event(r: &serde_json::Value) -> Option<Event> {
+    let s = |k: &str| r[k].as_str().unwrap_or_default().trim().to_string();
+    let mut genres = Vec::new();
+    for g in r["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str()) {
+        add_named(&mut genres, g); // only genres the app knows
+    }
+    if genres.is_empty() {
+        return None;
+    }
+    let start = wall(&s("start_at"))?;
+    let utc = s("start_utc");
+    Some(Event {
+        id: format!("community:{}", r["id"].as_i64().map_or_else(|| s("id"), |n| n.to_string())),
+        title: clip(&s("title"), 200),
+        kind: if s("kind") == "Festival" { Kind::Festival } else { Kind::Party },
+        start_utc: if utc.len() >= 20 && utc.as_bytes().get(10) == Some(&b'T') { utc } else { format!("{start}:00Z") },
+        end: wall(&s("end_at")),
+        start,
+        country: s("country"),
+        country_code: String::new(),
+        city: s("city"),
+        genres,
+        url: web_url(&s("url")).unwrap_or_default(),
+        image: r["image"].as_str().and_then(web_url),
+        source: "community".into(),
+        modified: String::new(),
+        venue: clip(&s("venue"), 200),
+        lat: None,
+        lon: None,
+        lineup: clip(&s("lineup"), 900),
+        info: clip(&s("info"), 1500),
+        fee: clip(&s("fee"), 120),
+    })
+}
+
+/// An admin edit applied to an event: `data` holds the changed fields (same names as `Event`).
+/// The id and source never change, and links are re-checked.
+pub fn apply_edit(e: &Event, data: &serde_json::Value) -> Event {
+    let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(e) else { return e.clone() };
+    if let Some(edits) = data.as_object() {
+        for (k, v) in edits {
+            if k != "id" && k != "source" && fields.contains_key(k) {
+                fields.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let mut out: Event = serde_json::from_value(serde_json::Value::Object(fields)).unwrap_or_else(|_| e.clone());
+    out.url = web_url(&out.url).unwrap_or_default();
+    out.image = out.image.as_deref().and_then(web_url);
+    out
+}
+
 /// Keep only http(s) links from sources, so nothing like `javascript:` reaches an href.
 pub fn web_url(url: &str) -> Option<String> {
     let u = url.trim();
@@ -235,6 +306,20 @@ mod tests {
         assert!(!mostly_electronic(&tags(&["Rock", "Pop", "Indie", "Techno"])));
         assert!(!mostly_electronic(&tags(&["Hip Hop"])));
         assert!(!mostly_electronic(&[]));
+    }
+
+    #[test]
+    fn admin_edit_changes_fields_but_not_identity() {
+        let row = serde_json::json!({"id": 3, "title": "Night", "kind": "Party", "start_at": "2027-01-02T23:00",
+            "start_utc": "2027-01-02T22:00:00.000Z", "city": "Beograd", "country": "Serbia", "genres": ["Techno"]});
+        let e = community_event(&row).unwrap();
+        let edited = apply_edit(&e, &serde_json::json!({
+            "title": "Night (moved)", "start": "2027-01-03T23:00", "id": "hijack", "source": "x",
+            "url": "javascript:alert(1)", "nonsense": 1
+        }));
+        assert_eq!((edited.title.as_str(), edited.start.as_str()), ("Night (moved)", "2027-01-03T23:00"));
+        assert_eq!((edited.id.as_str(), edited.source.as_str(), edited.url.as_str()), ("community:3", "community", ""));
+        assert_eq!(apply_edit(&e, &serde_json::json!({ "start": 5 })), e); // a broken edit leaves the event alone
     }
 
     #[test]

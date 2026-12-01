@@ -1,5 +1,5 @@
-//! Account dialog (sign in / create account, profile, public calendar, admin review), the
-//! "Submit an event" form, and the read-only view of someone's shared calendar.
+//! Account dialog (sign in / create account, profile, public calendar), the shared event form
+//! (24-hour times) used by "Submit an event" and the admin editors, and the shared-calendar view.
 use crate::{bridge, cloud, ctx, place, when, Ctx, Dialog};
 use leptos::{prelude::*, task::spawn_local};
 use rave_core::{Event, FAMILIES, GENRES};
@@ -106,13 +106,12 @@ fn SignedIn() -> impl IntoView {
     let user_id = ctx.session.with_untracked(|s| s.as_ref().map(|s| s.user_id.clone()).unwrap_or_default());
     let name = RwSignal::new(String::new());
     let public = RwSignal::new(false);
-    let admin = RwSignal::new(false);
     let mine = RwSignal::new(Vec::<cloud::MySubmission>::new());
     spawn_local(async move {
         if let Ok(p) = cloud::profile(ctx).await {
             name.set(p.name);
             public.set(p.calendar_public);
-            admin.set(p.is_admin);
+            ctx.is_admin.set(p.is_admin);
         }
         mine.set(cloud::my_submissions(ctx).await);
     });
@@ -136,8 +135,26 @@ fn SignedIn() -> impl IntoView {
             })
         }
     };
+    let sync_now = move |_| {
+        spawn_local(async move {
+            ctx.toast.set(Some("Syncing…".into()));
+            let msg = match cloud::sync_now(ctx).await {
+                Ok(m) => m,
+                Err(e) => format!("Sync failed: {e}"),
+            };
+            ctx.toast.set(Some(msg));
+        })
+    };
     view! {
         <p class="hint">"Signed in as " <strong>{email}</strong> ". Your calendar, followed artists and alerts sync automatically."</p>
+        <Show when=move || ctx.is_admin.get()>
+            <a class="button admin-link" href="#admin" on:click=move |_| ctx.dialog.set(Dialog::None)>
+                {move || match ctx.pending.get() {
+                    0 => "Open admin page".to_string(),
+                    n => format!("Open admin page ({n} waiting)"),
+                }}
+            </a>
+        </Show>
         <div class="form">
             <label class="field">
                 <span>"Display name (shown on your shared calendar)"</span>
@@ -162,67 +179,290 @@ fn SignedIn() -> impl IntoView {
                 }).collect_view()}
             </ul>
         </Show>
-        <Show when=move || admin.get()>
-            <Review />
-        </Show>
         <div class="actions">
-            <button class="ghost" on:click=move |_| spawn_local(async move {
-                ctx.toast.set(Some("Syncing…".into()));
-                let msg = match cloud::sync_now(ctx).await {
-                    Ok(m) => m,
-                    Err(e) => format!("Sync failed: {e}"),
-                };
-                ctx.toast.set(Some(msg));
-            })>"Sync now"</button>
+            <button class="ghost" on:click=sync_now>"Sync now"</button>
             <button class="ghost" on:click=move |_| { ctx.dialog.set(Dialog::Submit); }>"Submit an event"</button>
-            <button class="ghost" on:click=move |_| spawn_local(async move { cloud::sign_out(ctx).await; ctx.toast.set(Some("Signed out. Your data stays on this device.".into())); })>"Sign out"</button>
+            <button class="ghost" on:click=move |_| spawn_local(async move { cloud::sign_out(ctx).await; ctx.is_admin.set(false); ctx.toast.set(Some("Signed out. Your data stays on this device.".into())); })>"Sign out"</button>
         </div>
     }
 }
 
-/// Admin: approve or reject organiser submissions. Approved ones are published with the next scan.
+// ---- The event form: submissions and admin edits ----
+
+/// Editable event fields. Times are "HH:MM" (24-hour), dates "YYYY-MM-DD", both in the venue's local time.
+#[derive(Clone, Copy)]
+pub struct Fields {
+    pub title: RwSignal<String>,
+    pub kind: RwSignal<String>,
+    pub start_d: RwSignal<String>,
+    pub start_t: RwSignal<String>,
+    pub end_d: RwSignal<String>,
+    pub end_t: RwSignal<String>,
+    pub venue: RwSignal<String>,
+    pub city: RwSignal<String>,
+    pub country: RwSignal<String>,
+    pub url: RwSignal<String>,
+    pub image: RwSignal<String>,
+    pub lineup: RwSignal<String>,
+    pub info: RwSignal<String>,
+    pub fee: RwSignal<String>,
+    pub contact: RwSignal<String>,
+    pub genres: RwSignal<Vec<String>>,
+}
+
+fn split_wall(wall: &str) -> (String, String) {
+    (wall.get(..10).unwrap_or_default().to_string(), wall.get(11..16).unwrap_or_default().to_string())
+}
+
+/// Moves a UTC instant by however much the venue's wall time moved (keeps the venue's time zone).
+fn shift_utc(old_utc: &str, old_wall: &str, new_wall: &str) -> String {
+    if old_wall == new_wall {
+        return old_utc.to_string();
+    }
+    let at = |w: &str| bridge::epoch_ms(&format!("{w}:00Z"));
+    let old = bridge::epoch_ms(old_utc);
+    let moved = at(new_wall) - at(old_wall);
+    if old.is_nan() || moved.is_nan() { format!("{new_wall}:00Z") } else { bridge::iso(old + moved) }
+}
+
+impl Fields {
+    fn make(values: [&str; 15], genres: Vec<String>) -> Self {
+        let s = |i: usize| RwSignal::new(values[i].to_string());
+        Self {
+            title: s(0),
+            kind: s(1),
+            start_d: s(2),
+            start_t: s(3),
+            end_d: s(4),
+            end_t: s(5),
+            venue: s(6),
+            city: s(7),
+            country: s(8),
+            url: s(9),
+            image: s(10),
+            lineup: s(11),
+            info: s(12),
+            fee: s(13),
+            contact: s(14),
+            genres: RwSignal::new(genres),
+        }
+    }
+
+    pub fn blank() -> Self {
+        Self::make(["", "Party", "", "23:00", "", "06:00", "", "", "", "", "", "", "", "", ""], Vec::new())
+    }
+
+    pub fn from_event(e: &Event) -> Self {
+        let (sd, st) = split_wall(&e.start);
+        let (ed, et) = e.end.as_deref().map(split_wall).unwrap_or_default();
+        let kind = if e.kind == rave_core::Kind::Festival { "Festival" } else { "Party" };
+        let image = e.image.clone().unwrap_or_default();
+        Self::make(
+            [&e.title, kind, &sd, &st, &ed, &et, &e.venue, &e.city, &e.country, &e.url, &image, &e.lineup, &e.info, &e.fee, ""],
+            e.genres.clone(),
+        )
+    }
+
+    pub fn from_row(r: &Value) -> Self {
+        let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+        let (sd, st) = split_wall(&s("start_at"));
+        let (ed, et) = split_wall(&s("end_at"));
+        let genres = r["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect();
+        Self::make(
+            [&s("title"), &s("kind"), &sd, &st, &ed, &et, &s("venue"), &s("city"), &s("country"), &s("url"), &s("image"), &s("lineup"), &s("info"), &s("fee"), &s("contact")],
+            genres,
+        )
+    }
+
+    /// Validated (start, end) wall times, or what is wrong.
+    fn times(&self) -> Result<(String, Option<String>), &'static str> {
+        let opt = |s: RwSignal<String>| Some(s.get_untracked().trim().to_string()).filter(|v| !v.is_empty());
+        if self.title.get_untracked().trim().chars().count() < 3 {
+            return Err("Give the event a name.");
+        }
+        if self.start_d.get_untracked().len() != 10 || self.start_t.get_untracked().len() != 5 {
+            return Err("Pick the start date and time.");
+        }
+        if [self.venue, self.city, self.country].iter().any(|s| s.get_untracked().trim().is_empty()) {
+            return Err("Fill in the venue, city and country.");
+        }
+        if self.genres.with_untracked(Vec::is_empty) {
+            return Err("Pick at least one genre.");
+        }
+        if [opt(self.url), opt(self.image)].into_iter().flatten().any(|u| !(u.starts_with("https://") || u.starts_with("http://"))) {
+            return Err("Links must start with https://");
+        }
+        let start = format!("{}T{}", self.start_d.get_untracked(), self.start_t.get_untracked());
+        let end = opt(self.end_d).map(|d| format!("{d}T{}", self.end_t.get_untracked()));
+        if end.as_ref().is_some_and(|e| *e < start) {
+            return Err("The end must be after the start.");
+        }
+        Ok((start, end))
+    }
+
+    fn common(&self, start: &str, end: &Option<String>) -> serde_json::Map<String, Value> {
+        let t = |s: RwSignal<String>| s.get_untracked().trim().to_string();
+        let mut m = serde_json::Map::new();
+        for (k, v) in [("title", t(self.title)), ("kind", t(self.kind)), ("venue", t(self.venue)), ("city", t(self.city)),
+            ("country", t(self.country)), ("url", t(self.url)), ("image", t(self.image)), ("lineup", t(self.lineup)),
+            ("info", t(self.info)), ("fee", t(self.fee))]
+        {
+            m.insert(k.into(), json!(v));
+        }
+        m.insert("genres".into(), json!(self.genres.get_untracked()));
+        m.insert("start".into(), json!(start));
+        m.insert("end".into(), json!(end));
+        m
+    }
+
+    /// A new submission (times read in the submitter's own time zone).
+    pub fn submission(&self) -> Result<Value, &'static str> {
+        let (start, end) = self.times()?;
+        let start_utc = bridge::local_to_utc(&start).ok_or("Pick a valid start date and time.")?;
+        let mut m = self.common(&start, &end);
+        m.remove("start");
+        m.remove("end");
+        m.insert("start_at".into(), json!(start));
+        m.insert("end_at".into(), json!(end));
+        m.insert("start_utc".into(), json!(start_utc));
+        m.insert("contact".into(), json!(self.contact.get_untracked().trim()));
+        // Empty optional fields are left out rather than stored as "".
+        m.retain(|_, v| !v.is_null() && v.as_str() != Some(""));
+        Ok(Value::Object(m))
+    }
+
+    /// Changes to a submission (admin); keeps its time zone when the time moves.
+    pub fn submission_changes(&self, row: &Value) -> Result<Value, &'static str> {
+        let (start, end) = self.times()?;
+        let mut m = self.common(&start, &end);
+        m.remove("start");
+        m.remove("end");
+        let old_start = row["start_at"].as_str().unwrap_or_default();
+        m.insert("start_utc".into(), json!(shift_utc(row["start_utc"].as_str().unwrap_or_default(), old_start, &start)));
+        m.insert("start_at".into(), json!(start));
+        m.insert("end_at".into(), json!(end.unwrap_or_default()));
+        Ok(Value::Object(m))
+    }
+
+    /// An admin edit of any event (stored as an override); keeps the event's time zone.
+    pub fn event_changes(&self, e: &Event) -> Result<Value, &'static str> {
+        let (start, end) = self.times()?;
+        let mut m = self.common(&start, &end);
+        m.insert("start_utc".into(), json!(shift_utc(&e.start_utc, &e.start, &start)));
+        m.insert("kind".into(), json!(if self.kind.get_untracked() == "Festival" { "Festival" } else { "Party" }));
+        let image = self.image.get_untracked();
+        m.insert("image".into(), if image.trim().is_empty() { Value::Null } else { json!(image.trim()) });
+        Ok(Value::Object(m))
+    }
+}
+
+/// A 24-hour time picker ("HH:MM"), whatever the browser's locale.
 #[component]
-fn Review() -> impl IntoView {
-    let ctx = ctx();
-    let items = RwSignal::new(Vec::<Value>::new());
-    let load = move || spawn_local(async move { items.set(cloud::pending(ctx).await) });
-    load();
-    let decide = move |id: i64, approve: bool| {
-        spawn_local(async move {
-            match cloud::review(ctx, id, approve).await {
-                Ok(()) => {
-                    ctx.toast.set(Some(if approve { "Approved. It goes live with the next scan (within 12 hours)." } else { "Rejected." }.into()));
-                    items.update(|v| v.retain(|r| r["id"].as_i64() != Some(id)));
-                }
-                Err(e) => ctx.toast.set(Some(e.to_string())),
-            }
-        })
-    };
+pub fn TimeSelect(value: RwSignal<String>, label: &'static str) -> impl IntoView {
+    let part = move |range: std::ops::Range<usize>, default: &'static str| value.with(|v| v.get(range).unwrap_or(default).to_string());
     view! {
-        <h3>"Submissions to review"</h3>
-        <Show when=move || !items.with(Vec::is_empty) fallback=|| view! { <p class="hint">"Nothing waiting for review."</p> }>
-            <ul class="plain-list review">
-                {move || items.get().into_iter().map(|r| {
-                    let id = r["id"].as_i64().unwrap_or_default();
-                    let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
-                    let genres = r["genres"].as_array().map(|g| g.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-                    view! {
-                        <li>
-                            <strong>{s("title")}</strong>
-                            <span>{format!("{}, {} – {}", s("kind"), s("start_at").replace('T', " "), s("end_at").replace('T', " "))}</span>
-                            <span>{format!("{}, {}, {}", s("venue"), s("city"), s("country"))}</span>
-                            <span>{genres}</span>
-                            <span class="place">{s("url")}</span>
-                            <span class="place">{format!("Contact: {}", s("contact"))}</span>
-                            <div class="actions">
-                                <button class="button" on:click=move |_| decide(id, true)>"Approve"</button>
-                                <button class="ghost" on:click=move |_| decide(id, false)>"Reject"</button>
-                            </div>
-                        </li>
+        <fieldset class="field time24">
+            <legend>{label}</legend>
+            <div class="time-row">
+                <select
+                    aria-label=format!("{label}, hour")
+                    on:change=move |ev| {
+                        let h = event_target_value(&ev);
+                        value.update(|v| *v = format!("{h}:{}", v.get(3..5).unwrap_or("00")));
                     }
+                >
+                    {(0..24)
+                        .map(|h| {
+                            let hh = format!("{h:02}");
+                            let check = hh.clone();
+                            let text = hh.clone();
+                            view! { <option value=hh prop:selected=move || part(0..2, "") == check>{text}</option> }
+                        })
+                        .collect_view()}
+                </select>
+                <span aria-hidden="true">":"</span>
+                <select
+                    aria-label=format!("{label}, minutes")
+                    on:change=move |ev| {
+                        let m = event_target_value(&ev);
+                        value.update(|v| *v = format!("{}:{m}", v.get(..2).unwrap_or("00")));
+                    }
+                >
+                    {(0..60)
+                        .map(|m| {
+                            let mm = format!("{m:02}");
+                            let check = mm.clone();
+                            let text = mm.clone();
+                            view! { <option value=mm prop:selected=move || part(3..5, "") == check>{text}</option> }
+                        })
+                        .collect_view()}
+                </select>
+            </div>
+        </fieldset>
+    }
+}
+
+/// All event inputs. `contact` adds the private contact field (submissions).
+#[component]
+pub fn FieldsForm(f: Fields, #[prop(default = false)] contact: bool) -> impl IntoView {
+    let text = |label: &'static str, sig: RwSignal<String>, required: bool, max: &'static str| {
+        view! {
+            <label class="field">
+                <span>{label}</span>
+                <input type="text" required=required maxlength=max prop:value=move || sig.get() on:input=move |ev| sig.set(event_target_value(&ev)) />
+            </label>
+        }
+    };
+    let area = |label: &'static str, sig: RwSignal<String>, max: &'static str| {
+        view! {
+            <label class="field wide">
+                <span>{label}</span>
+                <textarea rows="4" maxlength=max prop:value=move || sig.get() on:input=move |ev| sig.set(event_target_value(&ev))></textarea>
+            </label>
+        }
+    };
+    let genres = f.genres;
+    view! {
+        {text("Event name", f.title, true, "200")}
+        <label class="field">
+            <span>"Type"</span>
+            <select on:change=move |ev| f.kind.set(event_target_value(&ev))>
+                <option value="Party" prop:selected=move || f.kind.get() != "Festival">"Party"</option>
+                <option value="Festival" prop:selected=move || f.kind.get() == "Festival">"Festival"</option>
+            </select>
+        </label>
+        <label class="field"><span>"Starts (date)"</span><input type="date" required prop:value=move || f.start_d.get() on:input=move |ev| f.start_d.set(event_target_value(&ev)) /></label>
+        <TimeSelect value=f.start_t label="Starts (time, 24h)" />
+        <label class="field"><span>"Ends (date)"</span><input type="date" prop:value=move || f.end_d.get() on:input=move |ev| f.end_d.set(event_target_value(&ev)) /></label>
+        <TimeSelect value=f.end_t label="Ends (time, 24h)" />
+        {text("Venue and address", f.venue, true, "200")}
+        {text("City", f.city, true, "100")}
+        {text("Country", f.country, true, "100")}
+        {text("Entry fee", f.fee, false, "120")}
+        <fieldset class="field wide">
+            <legend>"Genres"</legend>
+            <div class="families">
+                {FAMILIES.into_iter().map(|fam| view! {
+                    <div class="family">
+                        {GENRES.iter().filter(|(_, f, _)| *f == fam).map(|(g, ..)| {
+                            let g = *g;
+                            let on = move || genres.with(|x| x.iter().any(|y| y == g));
+                            view! {
+                                <button type="button" class=format!("chip f-{}", fam.to_lowercase()) aria-pressed=move || on().to_string()
+                                    on:click=move |_| genres.update(|x| if let Some(i) = x.iter().position(|y| y == g) { x.remove(i); } else { x.push(g.to_string()); })>
+                                    {g}
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
                 }).collect_view()}
-            </ul>
-        </Show>
+            </div>
+        </fieldset>
+        {text("Event or ticket link (https://…)", f.url, false, "500")}
+        {text("Flyer image link (https://…)", f.image, false, "500")}
+        {area("Line-up (one artist per line)", f.lineup, "2000")}
+        {area("Description", f.info, "3000")}
+        {contact.then(|| text("Contact for us (email or phone, never shown publicly)", f.contact, false, "200"))}
     }
 }
 
@@ -246,44 +486,19 @@ pub fn SubmitDialog() -> impl IntoView {
 #[component]
 fn SubmitForm() -> impl IntoView {
     let ctx = ctx();
-    let f = |init: &str| RwSignal::new(init.to_string());
-    let (title, kind, start_d, start_t, end_d, end_t) = (f(""), f("Party"), f(""), f("23:00"), f(""), f("06:00"));
-    let (venue, city, country, url, image, lineup, info, fee, contact) = (f(""), f(""), f(""), f(""), f(""), f(""), f(""), f(""), f(""));
-    let genres = RwSignal::new(Vec::<String>::new());
+    let f = Fields::blank();
     let busy = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let sent = RwSignal::new(false);
-
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let g = genres.get_untracked();
-        let start_at = format!("{}T{}", start_d.get_untracked(), start_t.get_untracked());
-        let end_at = (!end_d.get_untracked().is_empty()).then(|| format!("{}T{}", end_d.get_untracked(), end_t.get_untracked()));
-        let opt = |s: RwSignal<String>| Some(s.get_untracked().trim().to_string()).filter(|v| !v.is_empty());
-        let bad_link = [opt(url), opt(image)].into_iter().flatten().any(|u| !(u.starts_with("https://") || u.starts_with("http://")));
-        let problem = if g.is_empty() {
-            Some("Pick at least one genre.")
-        } else if bad_link {
-            Some("Links must start with https://")
-        } else if end_at.as_ref().is_some_and(|e| *e < start_at) {
-            Some("The end must be after the start.")
-        } else {
-            None
+        let row = match f.submission() {
+            Ok(r) => r,
+            Err(problem) => {
+                message.set(Some(problem.into()));
+                return;
+            }
         };
-        if let Some(p) = problem {
-            message.set(Some(p.into()));
-            return;
-        }
-        let Some(start_utc) = bridge::local_to_utc(&start_at) else {
-            message.set(Some("Please enter a valid start date and time.".into()));
-            return;
-        };
-        let row = json!({
-            "title": title.get_untracked().trim(), "kind": kind.get_untracked(), "start_at": start_at, "end_at": end_at,
-            "start_utc": start_utc, "venue": venue.get_untracked().trim(), "city": city.get_untracked().trim(),
-            "country": country.get_untracked().trim(), "genres": g, "url": opt(url), "image": opt(image),
-            "lineup": opt(lineup), "info": opt(info), "fee": opt(fee), "contact": opt(contact),
-        });
         busy.set(true);
         message.set(None);
         spawn_local(async move {
@@ -294,70 +509,13 @@ fn SubmitForm() -> impl IntoView {
             busy.set(false);
         });
     };
-
-    let text = |label: &'static str, sig: RwSignal<String>, required: bool, max: &'static str| {
-        view! {
-            <label class="field">
-                <span>{label}</span>
-                <input type="text" required=required maxlength=max prop:value=move || sig.get() on:input=move |ev| sig.set(event_target_value(&ev)) />
-            </label>
-        }
-    };
-    let area = |label: &'static str, sig: RwSignal<String>, max: &'static str| {
-        view! {
-            <label class="field wide">
-                <span>{label}</span>
-                <textarea rows="4" maxlength=max prop:value=move || sig.get() on:input=move |ev| sig.set(event_target_value(&ev))></textarea>
-            </label>
-        }
-    };
-
     view! {
         <Show
             when=move || !sent.get()
-            fallback=|| view! { <p class="form-msg ok">"Thanks! Your event is waiting for review. Once approved it appears for everyone with the next scan (within 12 hours). You can follow its status under Your account."</p> }
+            fallback=|| view! { <p class="form-msg ok">"Thanks! Your event is waiting for review. Once approved it appears for everyone right away. You can follow its status under Your account."</p> }
         >
             <form class="form grid-form" on:submit=submit>
-                {text("Event name", title, true, "200")}
-                <label class="field">
-                    <span>"Type"</span>
-                    <select on:change=move |ev| kind.set(event_target_value(&ev))>
-                        <option value="Party">"Party"</option>
-                        <option value="Festival">"Festival"</option>
-                    </select>
-                </label>
-                <label class="field"><span>"Starts (date)"</span><input type="date" required prop:value=move || start_d.get() on:input=move |ev| start_d.set(event_target_value(&ev)) /></label>
-                <label class="field"><span>"Starts (time)"</span><input type="time" required prop:value=move || start_t.get() on:input=move |ev| start_t.set(event_target_value(&ev)) /></label>
-                <label class="field"><span>"Ends (date)"</span><input type="date" prop:value=move || end_d.get() on:input=move |ev| end_d.set(event_target_value(&ev)) /></label>
-                <label class="field"><span>"Ends (time)"</span><input type="time" prop:value=move || end_t.get() on:input=move |ev| end_t.set(event_target_value(&ev)) /></label>
-                {text("Venue and address", venue, true, "200")}
-                {text("City", city, true, "100")}
-                {text("Country", country, true, "100")}
-                {text("Entry fee", fee, false, "120")}
-                <fieldset class="field wide">
-                    <legend>"Genres"</legend>
-                    <div class="families">
-                        {FAMILIES.into_iter().map(|fam| view! {
-                            <div class="family">
-                                {GENRES.iter().filter(|(_, f, _)| *f == fam).map(|(g, ..)| {
-                                    let g = *g;
-                                    let on = move || genres.with(|x| x.iter().any(|y| y == g));
-                                    view! {
-                                        <button type="button" class=format!("chip f-{}", fam.to_lowercase()) aria-pressed=move || on().to_string()
-                                            on:click=move |_| genres.update(|x| if let Some(i) = x.iter().position(|y| y == g) { x.remove(i); } else { x.push(g.to_string()); })>
-                                            {g}
-                                        </button>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }).collect_view()}
-                    </div>
-                </fieldset>
-                {text("Event or ticket link (https://…)", url, false, "500")}
-                {text("Flyer image link (https://…)", image, false, "500")}
-                {area("Line-up (one artist per line)", lineup, "2000")}
-                {area("Description", info, "3000")}
-                {text("Contact for us (email or phone, never shown publicly)", contact, false, "200")}
+                <FieldsForm f=f contact=true />
                 {move || message.get().map(|m| view! { <p class="form-msg wide" role="status">{m}</p> })}
                 <div class="actions wide">
                     <button class="button" type="submit" disabled=move || busy.get()>{move || if busy.get() { "Sending…" } else { "Submit for review" }}</button>

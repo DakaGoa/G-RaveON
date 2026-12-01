@@ -8,7 +8,7 @@
 //! - G-RaveON community: organiser submissions approved in the Supabase backend.
 //! Towns without coordinates are geocoded once via OpenStreetMap Nominatim and cached in the feed.
 use crate::{
-    add_named, classify, mostly_electronic, web_url, Event, Feed, Kind, FEED_VERSION, SUPABASE_KEY, SUPABASE_URL,
+    add_named, classify, clip, mostly_electronic, wall, web_url, Event, Feed, Kind, FEED_VERSION, SUPABASE_KEY, SUPABASE_URL,
 };
 use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
@@ -165,43 +165,7 @@ async fn community(http: &Client) -> Res<Vec<Event>> {
         .error_for_status()?
         .json()
         .await?;
-    Ok(v.as_array().ok_or("community: not a list")?.iter().filter_map(community_event).collect())
-}
-
-fn community_event(r: &Value) -> Option<Event> {
-    let mut genres = Vec::new();
-    for g in texts(&r["genres"]) {
-        add_named(&mut genres, &g); // only genres the app knows
-    }
-    if genres.is_empty() {
-        return None;
-    }
-    let title = clip(&s(&r["title"]), 200);
-    let start = wall(&s(&r["start_at"]))?;
-    let end = wall(&s(&r["end_at"]));
-    let utc = s(&r["start_utc"]);
-    Some(Event {
-        id: format!("community:{}", id_text(&r["id"])),
-        kind: if s(&r["kind"]) == "Festival" { Kind::Festival } else { kind_of(&title, false, &start, end.as_deref()) },
-        start_utc: if DateTime::parse_from_rfc3339(&utc).is_ok() { utc } else { format!("{start}:00Z") },
-        title,
-        start,
-        end,
-        country: s(&r["country"]),
-        country_code: String::new(),
-        city: s(&r["city"]),
-        genres,
-        url: web_url(&s(&r["url"])).unwrap_or_default(),
-        image: r["image"].as_str().and_then(web_url),
-        source: "community".into(),
-        modified: String::new(),
-        venue: clip(&s(&r["venue"]), 200),
-        lat: None,
-        lon: None,
-        lineup: clip(&s(&r["lineup"]), 900),
-        info: clip(&s(&r["info"]), 1500),
-        fee: clip(&s(&r["fee"]), 120),
-    })
+    Ok(v.as_array().ok_or("community: not a list")?.iter().filter_map(crate::community_event).collect())
 }
 
 /// Several sources list the same night (e.g. urbanbug, onlyclubbing and goabase). Keep the richest
@@ -965,28 +929,11 @@ fn festival_name(title: &str) -> bool {
     t.contains("festival") || t.split(|c: char| !c.is_alphanumeric()).any(|w| w == "fest")
 }
 
-/// "2026-12-03T20:00:00+01:00" -> "2026-12-03T20:00" (sources give venue-local wall time).
-fn wall(iso: &str) -> Option<String> {
-    iso.get(..16).filter(|w| w.as_bytes().get(10) == Some(&b'T')).map(String::from)
-}
-
 /// Venue wall time + IANA zone -> UTC instant.
 fn to_utc(wall: &str, tz: &str) -> Option<String> {
     let naive = NaiveDateTime::parse_from_str(wall, "%Y-%m-%dT%H:%M").ok()?;
     let tz: chrono_tz::Tz = tz.parse().ok()?;
     Some(tz.from_local_datetime(&naive).earliest()?.with_timezone(&Utc).to_rfc3339())
-}
-
-/// Trimmed, CRLF-free, at most `max` characters.
-fn clip(text: &str, max: usize) -> String {
-    let t = text.replace("\r\n", "\n").replace('\r', "\n");
-    let t = t.trim();
-    if t.chars().count() <= max {
-        return t.to_string();
-    }
-    let mut cut: String = t.chars().take(max).collect();
-    cut.push('…');
-    cut
 }
 
 fn join_nonempty(parts: &[String]) -> String {
@@ -1183,12 +1130,12 @@ mod tests {
             "end_at": "2027-06-07T12:00", "start_utc": "2027-06-04T14:00:00.000Z", "venue": "Tara meadow",
             "city": "Bajina Bašta", "country": "Serbia", "genres": ["Forest Psy", "Polka"],
             "url": "javascript:alert(1)", "image": "https://x.org/f.jpg", "lineup": "A\nB", "info": "", "fee": "30 EUR"});
-        let e = community_event(&row).unwrap();
+        let e = crate::community_event(&row).unwrap();
         assert_eq!((e.id.as_str(), e.kind), ("community:7", Kind::Festival));
         assert_eq!(e.genres, ["Forest Psy", "Psytrance"]); // unknown genres dropped
         assert_eq!(e.url, ""); // only web links survive
         assert_eq!(e.start_utc, "2027-06-04T14:00:00.000Z");
-        assert!(community_event(&json!({"id": 8, "title": "Pop", "start_at": "2027-06-04T16:00", "genres": ["Pop"]})).is_none());
+        assert!(crate::community_event(&json!({"id": 8, "title": "Pop", "start_at": "2027-06-04T16:00", "genres": ["Pop"]})).is_none());
     }
 
     #[test]

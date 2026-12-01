@@ -2,7 +2,7 @@
 //! exactly as before: everything lives on the device, and signing in merges it into the account.
 use crate::{bridge, alerts::Search, Ctx, Saved};
 use leptos::{prelude::*, task::spawn_local};
-use rave_core::{Event, SUPABASE_KEY, SUPABASE_URL};
+use rave_core::{Event, Feed, SUPABASE_KEY, SUPABASE_URL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,20 +233,117 @@ pub async fn my_submissions(ctx: Ctx) -> Vec<MySubmission> {
         .unwrap_or_default()
 }
 
-/// Admin only (the database checks): submissions waiting for review, with all their fields.
-pub async fn pending(ctx: Ctx) -> Vec<Value> {
-    let Some(s) = fresh(ctx).await else { return Vec::new() };
-    call("POST", "/rest/v1/rpc/pending_submissions", Some(json!({})), Some(&s.access_token), None)
+// ---- Live data: approved submissions and admin edits show immediately, not after the next scan ----
+
+const PUBLIC_SUBMISSION_COLUMNS: &str = "id,title,kind,start_at,end_at,start_utc,venue,city,country,genres,url,image,lineup,info,fee";
+
+pub async fn apply_live(feed: &mut Feed) {
+    let subs = call("GET", &format!("/rest/v1/submissions?select={PUBLIC_SUBMISSION_COLUMNS}&status=eq.approved"), None, None, None).await;
+    let edits = call("GET", "/rest/v1/event_overrides?select=event_id,data,hidden", None, None, None).await;
+    for r in subs.ok().as_ref().and_then(Value::as_array).into_iter().flatten() {
+        if let Some(e) = rave_core::community_event(r) {
+            match feed.events.iter_mut().find(|x| x.id == e.id) {
+                Some(x) => *x = e,
+                None => feed.events.push(e),
+            }
+        }
+    }
+    for r in edits.ok().as_ref().and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = r["event_id"].as_str() else { continue };
+        if r["hidden"].as_bool() == Some(true) {
+            feed.events.retain(|e| e.id != id);
+        } else if let Some(x) = feed.events.iter_mut().find(|e| e.id == id) {
+            *x = rave_core::apply_edit(x, &r["data"]);
+        }
+    }
+    feed.events.sort_by(|a, b| a.start.cmp(&b.start));
+}
+
+pub enum ScanAnswer {
+    Started,
+    /// Minutes since the last requested scan.
+    Recent(i64),
+    NotConfigured,
+    Failed(String),
+}
+
+/// "Update now": asks the backend to start a full rescan (one per 30 minutes for everyone).
+pub async fn request_scan() -> ScanAnswer {
+    match call("POST", "/functions/v1/request-scan", Some(json!({})), None, None).await {
+        Ok(v) => match v["status"].as_str() {
+            Some("started") => ScanAnswer::Started,
+            Some("recent") => {
+                let at = bridge::epoch_ms(v["requested_at"].as_str().unwrap_or_default());
+                ScanAnswer::Recent(if at.is_nan() { 0 } else { ((bridge::now_ms() - at) / 60_000.0) as i64 })
+            }
+            _ => ScanAnswer::Failed("Unexpected answer.".into()),
+        },
+        Err(e) if e.status == 503 => ScanAnswer::NotConfigured,
+        Err(e) => ScanAnswer::Failed(e.message),
+    }
+}
+
+// ---- Admin (every function below is refused by the database for anyone else) ----
+
+async fn admin_call(ctx: Ctx, function: &str, body: Value) -> Result<Value, ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Please sign in again.".into() })?;
+    call("POST", &format!("/rest/v1/rpc/{function}"), Some(body), Some(&s.access_token), None).await
+}
+
+/// Submissions with the given statuses, newest first, with all fields (including the submitter's contact).
+pub async fn admin_rows(ctx: Ctx, statuses: &[&str]) -> Vec<Value> {
+    admin_call(ctx, "admin_submissions", json!({ "statuses": statuses }))
         .await
         .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
 }
 
-pub async fn review(ctx: Ctx, id: i64, approve: bool) -> Result<(), ApiError> {
-    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Not signed in.".into() })?;
-    let body = json!({ "sub_id": id, "new_status": if approve { "approved" } else { "rejected" } });
-    call("POST", "/rest/v1/rpc/review_submission", Some(body), Some(&s.access_token), None).await.map(|_| ())
+pub async fn update_submission(ctx: Ctx, id: i64, fields: Value) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_update_submission", json!({ "sub_id": id, "fields": fields })).await.map(|_| ())
+}
+
+pub async fn set_status(ctx: Ctx, id: i64, status: &str) -> Result<(), ApiError> {
+    admin_call(ctx, "review_submission", json!({ "sub_id": id, "new_status": status })).await.map(|_| ())
+}
+
+pub async fn save_override(ctx: Ctx, event_id: &str, data: Value, hidden: bool) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_save_override", json!({ "ev_id": event_id, "ev_data": data, "ev_hidden": hidden })).await.map(|_| ())
+}
+
+pub async fn clear_override(ctx: Ctx, event_id: &str) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_clear_override", json!({ "ev_id": event_id })).await.map(|_| ())
+}
+
+pub async fn pending_count(ctx: Ctx) -> Option<u32> {
+    admin_call(ctx, "pending_count", json!({})).await.ok().and_then(|v| v.as_u64()).map(|n| n as u32)
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Edit {
+    pub event_id: String,
+    pub data: Value,
+    pub hidden: bool,
+    pub updated_at: String,
+}
+
+/// All admin edits (public data: they are applied for everyone).
+pub async fn edits() -> Vec<Edit> {
+    call("GET", "/rest/v1/event_overrides?select=event_id,data,hidden,updated_at&order=updated_at.desc", None, None, None)
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            Some(Edit {
+                event_id: r["event_id"].as_str()?.into(),
+                hidden: r["hidden"].as_bool().unwrap_or(false),
+                updated_at: r["updated_at"].as_str().unwrap_or_default().into(),
+                data: r["data"].clone(),
+            })
+        })
+        .collect()
 }
 
 // ---- Sync: calendar, followed artists and saved searches follow the account across devices ----
