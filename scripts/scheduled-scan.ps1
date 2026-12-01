@@ -73,8 +73,8 @@ try {
     if ($LASTEXITCODE -eq 0) { Write-Log 'no changes'; return }
     $summary = ($output | Where-Object { $_ -match '^\d+ events' } | Select-Object -Last 1) -replace ' ->.*', ''
     git commit --quiet -m "Scheduled scan: $summary" -- ui/public/events.json
-    git push --quiet origin HEAD:main
-    if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+    $pushed = cmd /c "git push --quiet origin HEAD:main 2>&1"
+    if ($LASTEXITCODE -ne 0) { throw "git push failed: $($pushed -join ' ')" }
     Write-Log "pushed: $summary"
 }
 catch {
