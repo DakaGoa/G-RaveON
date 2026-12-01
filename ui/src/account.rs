@@ -459,10 +459,53 @@ pub fn FieldsForm(f: Fields, #[prop(default = false)] contact: bool) -> impl Int
             </div>
         </fieldset>
         {text("Event or ticket link (https://…)", f.url, false, "500")}
-        {text("Flyer image link (https://…)", f.image, false, "500")}
+        <FlyerField image=f.image />
         {area("Line-up (one artist per line)", f.lineup, "2000")}
         {area("Description", f.info, "3000")}
         {contact.then(|| text("Contact for us (email or phone, never shown publicly)", f.contact, false, "200"))}
+    }
+}
+
+/// Flyer: paste a link, or upload an image and its link is filled in. Shows a preview.
+#[component]
+fn FlyerField(image: RwSignal<String>) -> impl IntoView {
+    let ctx = ctx();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let pick = move |ev: leptos::ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        let Some(file) = input.files().and_then(|l| l.get(0)) else { return };
+        input.set_value(""); // so picking the same file again still uploads
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match cloud::upload_flyer(ctx, file).await {
+                Ok(url) => image.set(url),
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <div class="flyer-field wide">
+            <label class="field">
+                <span>"Flyer image link (https://…)"</span>
+                <input type="text" maxlength="500" prop:value=move || image.get() on:input=move |ev| image.set(event_target_value(&ev)) />
+            </label>
+            <div class="flyer-row">
+                <label class="ghost upload" class:busy=move || busy.get()>
+                    {move || if busy.get() { "Uploading…" } else { "Upload flyer" }}
+                    <input type="file" class="sr-only" accept="image/jpeg,image/png,image/webp,image/gif" disabled=move || busy.get() on:change=pick />
+                </label>
+                <span class="hint">"or paste a link above. JPG, PNG, WebP or GIF, up to 5 MB."</span>
+            </div>
+            {move || error.get().map(|e| view! { <p class="form-msg" role="alert">{e}</p> })}
+            {move || {
+                let src = image.get();
+                (src.starts_with("https://") || src.starts_with("http://"))
+                    .then(|| view! { <img class="flyer-preview" src=src alt="Flyer preview" /> })
+            }}
+        </div>
     }
 }
 

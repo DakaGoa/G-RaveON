@@ -57,8 +57,8 @@ async fn call(method: &str, path: &str, body: Option<Value>, token: Option<&str>
     if let Some(p) = prefer {
         headers.push(("Prefer", p.to_string()));
     }
-    let body = body.map(|b| b.to_string());
-    let (status, text) = bridge::http(method, &format!("{SUPABASE_URL}{path}"), &headers, body.as_deref())
+    let body = body.map(|b| wasm_bindgen::JsValue::from_str(&b.to_string()));
+    let (status, text) = bridge::http(method, &format!("{SUPABASE_URL}{path}"), &headers, body.as_ref())
         .await
         .map_err(|_| ApiError { status: 0, message: "No connection. Try again when you're online.".into() })?;
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -325,6 +325,34 @@ pub struct Edit {
     pub data: Value,
     pub hidden: bool,
     pub updated_at: String,
+}
+
+const FLYER_MAX_BYTES: f64 = 5.0 * 1024.0 * 1024.0;
+
+/// Uploads a flyer to the public `flyers` bucket (into the uploader's own folder) and returns its link.
+pub async fn upload_flyer(ctx: Ctx, file: web_sys::File) -> Result<String, String> {
+    let Some(s) = fresh(ctx).await else { return Err("Sign in to upload a flyer.".into()) };
+    let kind = file.type_();
+    let ext = match kind.as_str() {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return Err("Choose a JPG, PNG, WebP or GIF image.".into()),
+    };
+    if file.size() > FLYER_MAX_BYTES {
+        return Err("This image is larger than 5 MB. Choose a smaller one.".into());
+    }
+    let path = format!("{}/{}-{}.{ext}", s.user_id, bridge::now_ms() as u64, (js_sys::Math::random() * 1e9) as u64);
+    let headers = [("apikey", SUPABASE_KEY.to_string()), ("Authorization", format!("Bearer {}", s.access_token)), ("Content-Type", kind)];
+    match bridge::http("POST", &format!("{SUPABASE_URL}/storage/v1/object/flyers/{path}"), &headers, Some(&file.into())).await {
+        Ok((200..=299, _)) => Ok(format!("{SUPABASE_URL}/storage/v1/object/public/flyers/{path}")),
+        Ok((_, text)) => Err(serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["message"].as_str().map(|m| format!("The upload failed: {m}")))
+            .unwrap_or_else(|| "The upload failed. Try again.".into())),
+        Err(_) => Err("No connection. Try again when you're online.".into()),
+    }
 }
 
 /// All admin edits (public data: they are applied for everyone).

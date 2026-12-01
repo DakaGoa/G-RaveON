@@ -344,7 +344,8 @@ fn js_err(e: JsValue) -> String {
 }
 
 /// One HTTP request; Err only when the network itself failed (no answer at all).
-pub async fn http(method: &str, url: &str, headers: &[(&str, String)], body: Option<&str>) -> Result<(u16, String), String> {
+/// `body` is text or a file (`web_sys::File` as `JsValue`).
+pub async fn http(method: &str, url: &str, headers: &[(&str, String)], body: Option<&JsValue>) -> Result<(u16, String), String> {
     let init = web_sys::RequestInit::new();
     init.set_method(method);
     let h = web_sys::Headers::new().map_err(js_err)?;
@@ -353,7 +354,7 @@ pub async fn http(method: &str, url: &str, headers: &[(&str, String)], body: Opt
     }
     init.set_headers(&h);
     if let Some(b) = body {
-        init.set_body(&JsValue::from_str(b));
+        init.set_body(b);
     }
     let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js_err)?;
     let resp: web_sys::Response =
