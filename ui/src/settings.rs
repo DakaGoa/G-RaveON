@@ -1,0 +1,441 @@
+//! The Settings menu in the hero's top-right corner (theme, install the app, Contact, About),
+//! the contact chat box that sends a message to the site's inbox, and the admin's inbox.
+use crate::account::{DialogShell, FlyerField};
+use crate::{bridge, cloud, ctx, Dialog};
+use leptos::{ev, prelude::*, task::spawn_local};
+
+/// The dropdown itself. Lives in the top bar, so it replaces the separate theme and install pills.
+#[component]
+pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> impl IntoView {
+    let ctx = ctx();
+    let open = RwSignal::new(false);
+    // A click anywhere else closes the menu; its own clicks stop before they reach the window.
+    let _ = window_event_listener(ev::click, move |_| open.set(false));
+    let go = move |d: Dialog| {
+        open.set(false);
+        ctx.dialog.set(d);
+    };
+    view! {
+        <div class="settings" on:click=|ev| ev.stop_propagation()>
+            <button
+                class="pill settings-toggle"
+                aria-haspopup="menu"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                "Settings"
+                <span class="caret" aria-hidden="true">"▾"</span>
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu" role="menu" aria-label="Settings">
+                    <div class="menu-row">
+                        <span>"Theme"</span>
+                        <div class="theme-switch inline" role="group" aria-label="Theme">
+                            {[("uv", "UV"), ("dark", "Dark")]
+                                .into_iter()
+                                .map(|(value, label)| {
+                                    view! {
+                                        <button
+                                            aria-pressed=move || (theme.get() == value).to_string()
+                                            on:click=move |_| {
+                                                theme.set(value.to_string());
+                                                bridge::save_theme(value);
+                                            }
+                                        >
+                                            {label}
+                                        </button>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    </div>
+                    <Show when=move || installable.get()>
+                        <button
+                            class="menu-item"
+                            role="menuitem"
+                            on:click=move |_| {
+                                bridge::install();
+                                installable.set(false);
+                                open.set(false);
+                            }
+                        >
+                            "Install app"
+                        </button>
+                    </Show>
+                    <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Contact)>"Contact"</button>
+                    <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::About)>"About"</button>
+                    <Show when=move || ctx.is_admin.get()>
+                        <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Inbox)>
+                            "Inbox"
+                            <span class="badge" class:zero=move || ctx.inbox_unread.get() == 0>
+                                {move || ctx.inbox_unread.get()}
+                            </span>
+                        </button>
+                        <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Banner)>
+                            "Start-up banner"
+                        </button>
+                    </Show>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// The contact chat box: a message goes straight to the site's inbox, with the visitor's email.
+#[component]
+pub fn ContactDialog() -> impl IntoView {
+    let ctx = ctx();
+    let signed_in = ctx.session.with_untracked(|s| s.as_ref().map(|s| s.email.clone()).unwrap_or_default());
+    let email = RwSignal::new(signed_in);
+    let text = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let sent = RwSignal::new(Vec::<String>::new());
+    let send = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        let (to, message) = (email.get_untracked().trim().to_string(), text.get_untracked().trim().to_string());
+        if !to.contains('@') || !to.rsplit('.').next().is_some_and(|tld| tld.len() >= 2) {
+            error.set(Some("Add your email address, so I can reply.".into()));
+            return;
+        }
+        if message.is_empty() {
+            error.set(Some("Write your message first.".into()));
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match cloud::send_message(&to, &message).await {
+                Ok(()) => {
+                    sent.update(|list| list.push(message));
+                    text.set(String::new());
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <DialogShell title="Contact">
+            <p class="hint">
+                "Ask me anything: a party that's missing, a venue that closed, advertising your event, or something broken on the site. I read every message and reply by email."
+            </p>
+            <div class="chat">
+                <div class="bubble">
+                    <p>"Hi! What can I help with?"</p>
+                </div>
+                {move || {
+                    sent.get()
+                        .into_iter()
+                        .map(|m| {
+                            view! {
+                                <div class="bubble you">
+                                    <p>{m}</p>
+                                </div>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </div>
+            <form class="form chat-form" on:submit=send>
+                <label class="field">
+                    <span>"Your email"</span>
+                    <input
+                        type="email"
+                        required
+                        maxlength="200"
+                        autocomplete="email"
+                        prop:value=move || email.get()
+                        on:input=move |ev| email.set(event_target_value(&ev))
+                    />
+                </label>
+                <label class="field">
+                    <span>"Message"</span>
+                    <textarea
+                        rows="4"
+                        maxlength="4000"
+                        placeholder="Type your message…"
+                        prop:value=move || text.get()
+                        on:input=move |ev| text.set(event_target_value(&ev))
+                    ></textarea>
+                </label>
+                {move || error.get().map(|e| view! { <p class="form-msg" role="alert">{e}</p> })}
+                <div class="actions">
+                    <button class="button" type="submit" disabled=move || busy.get()>
+                        {move || if busy.get() { "Sending…" } else { "Send message" }}
+                    </button>
+                </div>
+            </form>
+            {move || {
+                (!sent.with(Vec::is_empty))
+                    .then(|| view! { <p class="hint">"Sent: it's in my inbox. I'll reply to your email."</p> })
+            }}
+        </DialogShell>
+    }
+}
+
+#[component]
+pub fn AboutDialog() -> impl IntoView {
+    view! {
+        <DialogShell title="About G-RaveON">
+            <p class="hint">
+                "G-RaveON gathers techno, house, trance and psytrance parties and festivals from public listings into one place, so you can find a night anywhere in the world and keep it in your own calendar."
+            </p>
+            <p class="hint">
+                "We don't sell tickets. Every event links to the organiser or the original listing, so check the details with them before you travel."
+            </p>
+            <p class="hint">
+                "Events come from goabase.net, Festival Abroad, Only Clubbing, Urban BUG, Ticketmaster, Skiddle and organisers who submit their own. The list is rescanned twice a day."
+            </p>
+            <p class="hint">
+                "G-RaveON works in the browser, as an installable app from Settings, and as a Windows and Android app. Events you save stay on your device and sync with your account."
+            </p>
+            <h3>"Advertising"</h3>
+            <p class="hint">
+                "Promoters: featured spots on G-RaveON are arranged directly with me, not through this form's automatic listing. Send a message with the Contact form and I'll get back to you."
+            </p>
+        </DialogShell>
+    }
+}
+
+/// Admin only: the messages people sent with the Contact form.
+#[component]
+pub fn InboxDialog() -> impl IntoView {
+    let ctx = ctx();
+    let rows = RwSignal::new(None::<Vec<cloud::Message>>);
+    let reload = move || {
+        spawn_local(async move {
+            let list = cloud::admin_messages(ctx).await;
+            ctx.inbox_unread.set(list.iter().filter(|m| !m.handled).count() as u32);
+            rows.set(Some(list));
+        })
+    };
+    reload();
+    view! {
+        <DialogShell title="Inbox">
+            <p class="hint">"Messages from the Contact form. Reply straight to the sender's email address."</p>
+            {move || match rows.get() {
+                None => view! { <p class="hint">"Loading…"</p> }.into_any(),
+                Some(list) if list.is_empty() => view! { <p class="empty">"No messages yet."</p> }.into_any(),
+                Some(list) => {
+                    view! {
+                        <ul class="inbox-list">
+                            {list
+                                .into_iter()
+                                .map(|m| view! { <MessageItem m=m on_change=Callback::new(move |_| reload()) /> })
+                                .collect_view()}
+                        </ul>
+                    }
+                        .into_any()
+                }
+            }}
+        </DialogShell>
+    }
+}
+
+#[component]
+fn MessageItem(m: cloud::Message, on_change: Callback<()>) -> impl IntoView {
+    let ctx = ctx();
+    let (id, handled) = (m.id, m.handled);
+    let mailto = format!("mailto:{}?subject={}", m.email, bridge::encode("Re: your message to G-RaveON"));
+    let mark = move |done: bool| {
+        spawn_local(async move {
+            match cloud::set_message_handled(ctx, id, done).await {
+                Ok(()) => on_change.run(()),
+                Err(e) => ctx.toast.set(Some(e.to_string())),
+            }
+        });
+    };
+    view! {
+        <li class="inbox-item" class:new=!handled>
+            <div class="inbox-head">
+                <a class="link" href=mailto.clone()>{m.email.clone()}</a>
+                <span class="place">{m.created_at.get(..16).unwrap_or_default().replace('T', " ")}</span>
+            </div>
+            <p class="pre">{m.body.clone()}</p>
+            <div class="actions">
+                <a class="ghost" href=mailto>"Reply by email"</a>
+                {if handled {
+                    view! { <button class="ghost" on:click=move |_| mark(false)>"Mark as new"</button> }.into_any()
+                } else {
+                    view! { <button class="ghost" on:click=move |_| mark(true)>"Mark handled"</button> }.into_any()
+                }}
+            </div>
+        </li>
+    }
+}
+
+/// The full-screen advertised event shown when the site or app opens. Anyone closes it with the X.
+#[component]
+pub fn PromoBanner(banner: cloud::Banner, on_close: Callback<()>) -> impl IntoView {
+    let (title, subtitle, image, url) = (
+        banner.title.clone(),
+        banner.subtitle.clone(),
+        banner.image.clone(),
+        banner.url.clone(),
+    );
+    let has_image = image.starts_with("https://") || image.starts_with("http://");
+    let has_link = url.starts_with("https://") || url.starts_with("http://");
+    view! {
+        <div class="promo-backdrop">
+            <article class="promo" class:no-img=!has_image role="dialog" aria-modal="true" aria-label="Advertised event">
+                {has_image.then(|| {
+                    view! {
+                        <img class="promo-bg" src=image.clone() alt="" aria-hidden="true" />
+                        <img class="promo-img" src=image.clone() alt="" />
+                    }
+                })}
+                <button class="icon promo-close" aria-label="Close" on:click=move |_| on_close.run(())>"✕"</button>
+                <div class="promo-body">
+                    <p class="promo-tag">"Sponsored"</p>
+                    <h2>{title}</h2>
+                    {(!subtitle.is_empty()).then(|| view! { <p class="promo-sub">{subtitle.clone()}</p> })}
+                    {has_link.then(|| {
+                        let target = url.clone();
+                        view! {
+                            <a
+                                class="button promo-link"
+                                href=url.clone()
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                on:click=move |ev| {
+                                    if bridge::is_app() {
+                                        ev.prevent_default();
+                                        bridge::open_url(target.clone());
+                                    }
+                                }
+                            >
+                                "See the event"
+                            </a>
+                        }
+                    })}
+                </div>
+            </article>
+        </div>
+    }
+}
+
+/// Admin only: write the start-up banner (only the admin account can save it).
+#[component]
+pub fn BannerDialog() -> impl IntoView {
+    let ctx = ctx();
+    let loaded = RwSignal::new(false);
+    let title = RwSignal::new(String::new());
+    let subtitle = RwSignal::new(String::new());
+    let image = RwSignal::new(String::new());
+    let url = RwSignal::new(String::new());
+    let active = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let message = RwSignal::new(None::<String>);
+    spawn_local(async move {
+        if let Some(b) = cloud::banner().await {
+            title.set(b.title.clone());
+            subtitle.set(b.subtitle.clone());
+            image.set(b.image.clone());
+            url.set(b.url.clone());
+            active.set(b.active);
+            ctx.banner.set(Some(b));
+        }
+        loaded.set(true);
+    });
+    let save = move |_| {
+        let b = cloud::Banner {
+            title: title.get_untracked().trim().to_string(),
+            subtitle: subtitle.get_untracked().trim().to_string(),
+            image: image.get_untracked().trim().to_string(),
+            url: url.get_untracked().trim().to_string(),
+            active: active.get_untracked(),
+        };
+        if b.active && b.title.is_empty() {
+            message.set(Some("Give the banner a headline before turning it on.".into()));
+            return;
+        }
+        if !b.image.is_empty() && !b.image.starts_with("http") {
+            message.set(Some("The image link must start with https://".into()));
+            return;
+        }
+        if !b.url.is_empty() && !b.url.starts_with("http") {
+            message.set(Some("The link must start with https://".into()));
+            return;
+        }
+        busy.set(true);
+        message.set(None);
+        spawn_local(async move {
+            match cloud::save_banner(ctx, &b).await {
+                Ok(()) => {
+                    let on = b.active;
+                    ctx.banner.set(Some(b));
+                    ctx.dialog.set(Dialog::None);
+                    ctx.promo_open.set(on);
+                    ctx.toast.set(Some(
+                        if on { "Banner saved. This is how it looks when the site opens." } else { "Banner saved. It stays off." }.into(),
+                    ));
+                }
+                Err(e) => message.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <DialogShell title="Start-up banner">
+            <p class="hint">
+                "The full-screen advertisement shown when the site or app opens. Only you can change it; visitors close it with the X."
+            </p>
+            {move || {
+                if !loaded.get() {
+                    view! { <p class="hint">"Loading…"</p> }.into_any()
+                } else {
+                    view! {
+                        <div class="form">
+                            <label class="field">
+                                <span>"Headline (the event)"</span>
+                                <input
+                                    type="text"
+                                    maxlength="120"
+                                    placeholder="e.g. Solar Fields live in Belgrade"
+                                    prop:value=move || title.get()
+                                    on:input=move |ev| title.set(event_target_value(&ev))
+                                />
+                            </label>
+                            <label class="field">
+                                <span>"Line under it (date, city, price…)"</span>
+                                <input
+                                    type="text"
+                                    maxlength="200"
+                                    placeholder="e.g. Fri 12 Dec, 23:00 · Beograd · from 1500 RSD"
+                                    prop:value=move || subtitle.get()
+                                    on:input=move |ev| subtitle.set(event_target_value(&ev))
+                                />
+                            </label>
+                            <FlyerField image=image />
+                            <label class="field">
+                                <span>"Link when the banner is clicked (https://…)"</span>
+                                <input
+                                    type="text"
+                                    maxlength="500"
+                                    prop:value=move || url.get()
+                                    on:input=move |ev| url.set(event_target_value(&ev))
+                                />
+                            </label>
+                            <label class="check">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || active.get()
+                                    on:change=move |ev| active.set(event_target_checked(&ev))
+                                />
+                                "Show the banner when the site or app opens"
+                            </label>
+                            {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
+                            <div class="actions">
+                                <button class="button" disabled=move || busy.get() on:click=save>
+                                    {move || if busy.get() { "Saving…" } else { "Save banner" }}
+                                </button>
+                            </div>
+                        </div>
+                    }
+                        .into_any()
+                }
+            }}
+        </DialogShell>
+    }
+}

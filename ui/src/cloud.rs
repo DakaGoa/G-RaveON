@@ -319,6 +319,94 @@ pub async fn pending_count(ctx: Ctx) -> Option<u32> {
     admin_call(ctx, "pending_count", json!({})).await.ok().and_then(|v| v.as_u64()).map(|n| n as u32)
 }
 
+// ---- Contact: anyone can write to the site's inbox; only the admin can read it ----
+
+/// Sends a message from the Contact form (works signed out: the database only allows the insert).
+#[allow(dead_code)] // not every platform build offers the Contact form
+pub async fn send_message(email: &str, body: &str) -> Result<(), ApiError> {
+    let row = json!({ "email": email.trim(), "body": body.trim() });
+    call("POST", "/rest/v1/contact_messages", Some(row), None, Some("return=minimal")).await.map(|_| ())
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Message {
+    pub id: i64,
+    pub email: String,
+    pub body: String,
+    pub handled: bool,
+    pub created_at: String,
+}
+
+/// The inbox, newest first (the database answers an empty list for anyone but the admin).
+pub async fn admin_messages(ctx: Ctx) -> Vec<Message> {
+    admin_call(ctx, "admin_messages", json!({}))
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            Some(Message {
+                id: r["id"].as_i64()?,
+                email: r["email"].as_str().unwrap_or_default().into(),
+                body: r["body"].as_str().unwrap_or_default().into(),
+                handled: r["handled"].as_bool().unwrap_or(false),
+                created_at: r["created_at"].as_str().unwrap_or_default().into(),
+            })
+        })
+        .collect()
+}
+
+pub async fn set_message_handled(ctx: Ctx, id: i64, done: bool) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_set_message_handled", json!({ "msg_id": id, "done": done })).await.map(|_| ())
+}
+
+/// Unread messages in the inbox (0 for anyone but the admin).
+pub async fn unread_messages(ctx: Ctx) -> Option<u32> {
+    admin_call(ctx, "admin_unread_messages", json!({})).await.ok().and_then(|v| v.as_u64()).map(|n| n as u32)
+}
+
+// ---- The start-up banner: an advertised event, filled in by the admin only ----
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Banner {
+    pub title: String,
+    pub subtitle: String,
+    pub image: String,
+    pub url: String,
+    pub active: bool,
+}
+
+/// The banner shown when the site or app opens (public data: None when it was never filled in).
+pub async fn banner() -> Option<Banner> {
+    let v = call("GET", "/rest/v1/promo_banner?id=eq.1&select=title,subtitle,image,url,active", None, None, None).await.ok()?;
+    let r = v.as_array()?.first()?;
+    Some(Banner {
+        title: r["title"].as_str().unwrap_or_default().into(),
+        subtitle: r["subtitle"].as_str().unwrap_or_default().into(),
+        image: r["image"].as_str().unwrap_or_default().into(),
+        url: r["url"].as_str().unwrap_or_default().into(),
+        active: r["active"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Admin only (the database refuses everyone else).
+pub async fn save_banner(ctx: Ctx, b: &Banner) -> Result<(), ApiError> {
+    admin_call(
+        ctx,
+        "admin_save_banner",
+        json!({
+            "b_title": b.title,
+            "b_subtitle": b.subtitle,
+            "b_image": b.image,
+            "b_url": b.url,
+            "b_active": b.active
+        }),
+    )
+    .await
+    .map(|_| ())
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Edit {
     pub event_id: String,

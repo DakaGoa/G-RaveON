@@ -468,7 +468,7 @@ pub fn FieldsForm(f: Fields, #[prop(default = false)] contact: bool) -> impl Int
 
 /// Flyer: paste a link, or upload an image and its link is filled in. Shows a preview.
 #[component]
-fn FlyerField(image: RwSignal<String>) -> impl IntoView {
+pub fn FlyerField(image: RwSignal<String>) -> impl IntoView {
     let ctx = ctx();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);

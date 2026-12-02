@@ -5,6 +5,7 @@ mod bridge;
 mod cloud;
 mod mandala;
 mod map;
+mod settings;
 mod sheet;
 
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -53,6 +54,13 @@ enum Dialog {
     None,
     Account,
     Submit,
+    /// The Settings menu's contact chat box.
+    Contact,
+    About,
+    /// Admin: the messages people sent with the contact form.
+    Inbox,
+    /// Admin: the advertised event shown when the site or app opens.
+    Banner,
     /// Admin: edit the event with this id.
     EditEvent(String),
 }
@@ -148,6 +156,12 @@ struct Ctx {
     is_admin: RwSignal<bool>,
     /// Submissions waiting for review (admin only).
     pending: RwSignal<u32>,
+    /// Unread contact messages (admin only).
+    inbox_unread: RwSignal<u32>,
+    /// The start-up banner, once it is loaded.
+    banner: RwSignal<Option<cloud::Banner>>,
+    /// Whether the banner is on screen (hidden while it is off or closed).
+    promo_open: RwSignal<bool>,
 }
 
 fn ctx() -> Ctx {
@@ -195,6 +209,9 @@ fn App() -> impl IntoView {
         refresh: RwSignal::new(0),
         is_admin: RwSignal::new(false),
         pending: RwSignal::new(0),
+        inbox_unread: RwSignal::new(0),
+        banner: RwSignal::new(None),
+        promo_open: RwSignal::new(true),
     };
     provide_context(ctx);
     let feed = ctx.feed;
@@ -217,6 +234,12 @@ fn App() -> impl IntoView {
     install_admin_watch(ctx);
     bridge::register_service_worker();
     spawn_local(cloud::finish_redirect_sign_in(ctx));
+    // The banner the admin may have filled in, shown once it arrives.
+    spawn_local(async move {
+        if let Some(b) = cloud::banner().await {
+            ctx.banner.set(Some(b));
+        }
+    });
     cloud::install_sync(ctx);
     alerts::install_notifier(ctx);
 
@@ -281,6 +304,13 @@ fn App() -> impl IntoView {
         if e.key() != "Escape" {
             return;
         }
+        // The start-up banner sits on top of everything.
+        let promo = ctx.promo_open.get_untracked()
+            && ctx.banner.with_untracked(|b| b.as_ref().is_some_and(|b| b.active));
+        if promo {
+            ctx.promo_open.set(false);
+            return;
+        }
         // Dialogs sit on top of an open event page, so they close first.
         if ctx.dialog.with_untracked(|d| *d != Dialog::None) {
             ctx.dialog.set(Dialog::None);
@@ -297,7 +327,8 @@ fn App() -> impl IntoView {
             .or_else(|| ctx.extra.with(|x| x.iter().find(|e| e.id == id).cloned()))
     });
     Effect::new(move |_| {
-        let open = open_event.with(Option::is_some) || ctx.dialog.get() != Dialog::None || calendar_id.with(Option::is_some);
+        let promo = ctx.promo_open.get() && ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active));
+        let open = open_event.with(Option::is_some) || ctx.dialog.get() != Dialog::None || calendar_id.with(Option::is_some) || promo;
         bridge::lock_scroll(open)
     });
 
@@ -360,8 +391,25 @@ fn App() -> impl IntoView {
         {move || match ctx.dialog.get() {
             Dialog::Account => Some(view! { <account::AccountDialog /> }.into_any()),
             Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),
+            Dialog::Contact => Some(view! { <settings::ContactDialog /> }.into_any()),
+            Dialog::About => Some(view! { <settings::AboutDialog /> }.into_any()),
+            Dialog::Inbox => Some(view! { <settings::InboxDialog /> }.into_any()),
+            Dialog::Banner => Some(view! { <settings::BannerDialog /> }.into_any()),
             Dialog::EditEvent(id) => Some(view! { <admin::EditEventDialog id=id /> }.into_any()),
             Dialog::None => None,
+        }}
+        {move || {
+            ctx.banner
+                .get()
+                .filter(|b| b.active && ctx.promo_open.get())
+                .map(|b| {
+                    view! {
+                        <settings::PromoBanner
+                            banner=b
+                            on_close=Callback::new(move |_| ctx.promo_open.set(false))
+                        />
+                    }
+                })
         }}
         <div class="toast" role="status" aria-live="polite" class:show=move || ctx.toast.with(Option::is_some)>
             {move || ctx.toast.get()}
@@ -378,6 +426,9 @@ fn install_admin_watch(ctx: Ctx) {
         spawn_local(async move {
             if !ctx.is_admin.get_untracked() {
                 return;
+            }
+            if let Some(u) = cloud::unread_messages(ctx).await {
+                ctx.inbox_unread.set(u);
             }
             let Some(n) = cloud::pending_count(ctx).await else { return };
             ctx.pending.set(n);
@@ -401,6 +452,7 @@ fn install_admin_watch(ctx: Ctx) {
         } else {
             ctx.is_admin.set(false);
             ctx.pending.set(0);
+            ctx.inbox_unread.set(0);
         }
     });
     Effect::new(move |_| {
@@ -517,9 +569,6 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
         <header class="hero">
             <canvas node_ref=canvas aria-hidden="true"></canvas>
             <div class="top-bar">
-                <Show when=move || installable.get()>
-                    <button class="pill" on:click=move |_| { bridge::install(); installable.set(false); }>"Install app"</button>
-                </Show>
                 <Show when=move || ctx.is_admin.get()>
                     <a class="pill admin-link" href="#admin" title="Review submissions and edit events">
                         "Admin"
@@ -527,24 +576,7 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
                     </a>
                 </Show>
                 <button class="pill" on:click=move |_| ctx.dialog.set(Dialog::Account)>{account_label}</button>
-                <div class="theme-switch" role="group" aria-label="Theme">
-                    {[("uv", "UV"), ("dark", "Dark")]
-                        .into_iter()
-                        .map(|(value, label)| {
-                            view! {
-                                <button
-                                    aria-pressed=move || (theme.get() == value).to_string()
-                                    on:click=move |_| {
-                                        theme.set(value.to_string());
-                                        bridge::save_theme(value);
-                                    }
-                                >
-                                    {label}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </div>
+                <settings::SettingsMenu theme=theme installable=installable />
             </div>
             <div class="hero-text">
                 <h1 class="logo">"G-RaveON"</h1>
