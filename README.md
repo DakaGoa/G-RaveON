@@ -20,6 +20,8 @@ Two tabs, **Parties** and **Festivals**, can be filtered by date, genre (Hard Te
 - **Update now** on the website asks for a fresh scan instead of waiting for the 12-hour one (at most one per
   30 minutes for everyone); the page refreshes itself when the new events are out
 - Times are shown and entered in 24-hour format
+- **Ask AI** in the Settings menu: anyone can ask about the site and the parties it is showing, and the
+  admin can send a flyer's photo, have the night read off it and add it (or be told it is already there)
 - Installable website that works offline (PWA)
 
 ## Accounts backend (Supabase)
@@ -43,6 +45,7 @@ button only reloads approved events and edits.
 | `core/src/bin/scan.rs` | Rust CLI | Writes `events.json`. CI runs it every 12h for the website |
 | `src-tauri/` | Rust (Tauri 2) | The apps scan the internet themselves every 12h and fire reminders |
 | `ui/` | Rust (Leptos to WASM) | All screens, shared by the website and the apps |
+| `supabase/functions/rave-ai/` | Deno (Supabase Edge Function) | The AI chat and reading a flyer's photo; holds the Gemini key |
 
 **Sources**
 
@@ -69,6 +72,24 @@ clubber.rs has no dated event listings.
 - **Android** schedules them with the system alarm manager, so they fire even when the app is closed.
 - **Windows**: closing the window keeps G-RaveON in the tray, and scans and reminders keep running there.
 - **Website**: browser notifications fire only while the tab is open.
+
+## AI (Ask AI)
+
+**Ask AI** answers questions about the site and the events it is showing, and the admin can send a flyer's
+photo there: the AI reads the night off it, and the admin adds it or is told that night is already on the site.
+The add still runs through the admin-only database function, so the database keeps deciding who may add an
+event.
+
+The Gemini key never ships in the website or the apps. It lives in the Edge Function `rave-ai`: create it from
+`supabase/functions/rave-ai/index.ts` and add **GEMINI_API_KEY** in Supabase (Edge Functions → Secrets), a free
+key from Google AI Studio. Until then the chat says the AI is not switched on yet. The function reads
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` from the project (both are provided to it), answers questions without
+signing in, and reads a flyer's photo only for the admin's account.
+
+```powershell
+# Edge Functions → rave-ai → paste supabase/functions/rave-ai/index.ts, then add GEMINI_API_KEY under Secrets.
+# With the Supabase CLI instead: supabase functions deploy rave-ai --no-verify-jwt
+```
 
 ## Develop
 

@@ -1,4 +1,5 @@
 mod account;
+mod ai;
 mod admin;
 mod alerts;
 mod bridge;
@@ -66,6 +67,8 @@ enum Dialog {
     Banner,
     /// Admin: edit the event with this id.
     EditEvent(String),
+    /// The AI chat: ask about the site and its events, and (admin) add one from a photo.
+    Ask,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -467,6 +470,7 @@ fn App() -> impl IntoView {
             Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),
             Dialog::Highlighted => Some(view! { <settings::HighlightDialog /> }.into_any()),
             Dialog::Contact => Some(view! { <settings::ContactDialog /> }.into_any()),
+            Dialog::Ask => Some(view! { <ai::AskDialog /> }.into_any()),
             Dialog::About => Some(view! { <settings::AboutDialog /> }.into_any()),
             Dialog::Inbox => Some(view! { <settings::InboxDialog /> }.into_any()),
             Dialog::Banner => Some(view! { <settings::BannerDialog /> }.into_any()),

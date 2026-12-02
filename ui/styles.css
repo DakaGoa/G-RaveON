@@ -451,6 +451,14 @@ a.hero-pic:hover, a.hero-pic:focus-visible { opacity: 1; border-color: var(--mut
 .chat-form { max-width: none; }
 .chat-form textarea { min-height: 96px; }
 
+/* Ask AI: the flyer the admin sends is read here, then added from the same card. */
+.ai-scan { display: grid; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.ai-scan h3 { margin: 0; font: 700 1rem var(--display); color: var(--c); }
+.ai-found { display: grid; gap: 6px; margin-top: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--night-2); }
+.ai-found strong { font: 700 1.05rem var(--display); overflow-wrap: anywhere; }
+.ai-found .when { font-weight: 600; }
+.ai-found .actions { padding: 6px 0 0; }
+
 /* Inbox (admin only) */
 .inbox-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .inbox-item { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--night-2); }

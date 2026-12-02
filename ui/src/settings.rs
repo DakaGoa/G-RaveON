@@ -93,6 +93,10 @@ pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> imp
                         "Highlighted"
                         <span class="menu-note">"from 2 €"</span>
                     </button>
+                    <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Ask)>
+                        "Ask AI"
+                        <span class="menu-note">"questions and flyers"</span>
+                    </button>
                     <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Contact)>"Contact"</button>
                     <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::About)>"About"</button>
                     <Show when=move || ctx.is_admin.get()>
