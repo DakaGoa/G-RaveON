@@ -162,6 +162,43 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                 })
         })
     };
+    // Admin only: a video for this page, above the map. Everyone else just sees it once it is saved.
+    let video = RwSignal::new(event.video.clone());
+    let video_busy = RwSignal::new(false);
+    let video_msg = RwSignal::new(None::<String>);
+    let video_for_save = event.id.clone();
+    let save_video = Callback::new(move |_: ()| {
+        let link = video.get_untracked().trim().to_string();
+        let id = video_for_save.clone();
+        video_busy.set(true);
+        spawn_local(async move {
+            // Only the video changes: keep whatever else the admin has set on this event.
+            let (mut data, hidden) = match cloud::edits().await.into_iter().find(|e| e.event_id == id) {
+                Some(e) if e.data.is_object() => (e.data, e.hidden),
+                Some(e) => (serde_json::json!({}), e.hidden),
+                None => (serde_json::json!({}), false),
+            };
+            let removed = link.is_empty();
+            if let Some(fields) = data.as_object_mut() {
+                if removed {
+                    fields.remove("video");
+                } else {
+                    fields.insert("video".into(), serde_json::json!(link));
+                }
+            }
+            match cloud::save_override(ctx, &id, data, hidden).await {
+                Ok(()) => {
+                    ctx.toast.set(Some(
+                        if removed { "Video removed." } else { "Video saved: everyone sees it above the map." }.into(),
+                    ));
+                    ctx.refresh.update(|n| *n += 1);
+                    video_msg.set(None);
+                }
+                Err(e) => video_msg.set(Some(e.to_string())),
+            }
+            video_busy.set(false);
+        });
+    });
     let e = event.clone();
     view! {
         <div class="sheet-backdrop" on:click=move |_| bridge::close_event()>
@@ -265,6 +302,56 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                                     .collect_view()
                             }}
                         </ul>
+                    </section>
+                </Show>
+                <Show when=move || !video.get().trim().is_empty() || ctx.is_admin.get()>
+                    <section class="event-video">
+                        {move || {
+                            let link = video.get().trim().to_string();
+                            if link.is_empty() {
+                                return None;
+                            }
+                            let player: AnyView = match crate::youtube_id(&link) {
+                                Some(yt) => {
+                                    view! {
+                                        <iframe
+                                            src=format!("https://www.youtube-nocookie.com/embed/{yt}?rel=0")
+                                            title="Video for this event"
+                                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                                            allowfullscreen=true
+                                        ></iframe>
+                                    }
+                                        .into_any()
+                                }
+                                None => {
+                                    view! { <video src=link.clone() controls=true preload="metadata"></video> }.into_any()
+                                }
+                            };
+                            Some(view! { <div class="video-frame">{player}</div> })
+                        }}
+                        <Show when=move || ctx.is_admin.get()>
+                            <div class="video-admin">
+                                <h3>"Video"</h3>
+                                <p class="hint">
+                                    "Admin only. Paste a YouTube link or a direct video link (.mp4): everyone sees it here, above the map."
+                                </p>
+                                <label class="field">
+                                    <span>"Video link"</span>
+                                    <input
+                                        type="text"
+                                        placeholder="https://www.youtube.com/watch?v=…"
+                                        prop:value=move || video.get()
+                                        on:input=move |ev| video.set(event_target_value(&ev))
+                                    />
+                                </label>
+                                <div class="actions">
+                                    <button class="button" disabled=move || video_busy.get() on:click=move |_| save_video.run(())>
+                                        {move || if video_busy.get() { "Saving…" } else { "Save video" }}
+                                    </button>
+                                </div>
+                                {move || video_msg.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
+                            </div>
+                        </Show>
                     </section>
                 </Show>
                 <section class="map">

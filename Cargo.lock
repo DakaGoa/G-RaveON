@@ -1375,6 +1375,7 @@ dependencies = [
  "tauri-plugin-opener",
  "time",
  "tokio",
+ "windows",
 ]
 
 [[package]]

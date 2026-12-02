@@ -8,3 +8,4 @@
 keystore.properties
 /builds
 /src-tauri/gen/android/.kotlin
+graphify-out/

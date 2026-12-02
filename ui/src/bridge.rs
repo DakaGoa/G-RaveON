@@ -76,6 +76,15 @@ pub async fn scan_now() -> Option<Feed> {
     invoke("scan_now", json!({})).await.map_err(|e| warn(&e)).ok()
 }
 
+/// Whether the operating system's media session reports music playing (the Windows app). The website
+/// has no such view, so it answers false and the page's own players are all there is.
+pub async fn system_music() -> bool {
+    if !is_app() {
+        return false;
+    }
+    invoke::<bool>("music_playing", json!({})).await.unwrap_or(false)
+}
+
 /// Calls `f` whenever the app's background scan finishes.
 pub fn on_feed_updated(f: impl Fn() + 'static) {
     if !is_app() {

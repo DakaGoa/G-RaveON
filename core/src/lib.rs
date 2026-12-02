@@ -50,6 +50,10 @@ pub struct Event {
     /// the lists, and the page says so, because people plan travel around it.
     #[serde(default)]
     pub cancelled: bool,
+    /// A video the admin gave this event's page (a YouTube link or a direct video link), shown above
+    /// the map. Comes from an admin override, never from a source.
+    #[serde(default)]
+    pub video: String,
 }
 
 /// Bump when `Event` gains fields, so scanners refetch details instead of reusing old events.
@@ -325,6 +329,7 @@ pub fn community_event(r: &serde_json::Value) -> Option<Event> {
         info: clip(&s("info"), 1500),
         fee: clip(&s("fee"), 120),
         cancelled: false,
+        video: String::new(),
     })
 }
 
@@ -401,6 +406,7 @@ mod tests {
             info: String::new(),
             fee: String::new(),
             cancelled: false,
+            video: String::new(),
         };
         let previous = vec![ev("urbanbug", "a", "2026-12-05"), ev("goabase", "b", "2026-12-05")];
         let mut ok = std::collections::HashSet::new();

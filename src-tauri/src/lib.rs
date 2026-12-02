@@ -5,11 +5,74 @@ use rave_core::{
     Feed,
 };
 use serde::Deserialize;
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::{NotificationExt, PermissionState};
 
 const SCAN_EVERY_HOURS: i64 = 12;
+
+/// The latest reading of the system's media session, written by the watcher and read by the UI.
+static SYSTEM_MUSIC: AtomicBool = AtomicBool::new(false);
+
+/// Windows' media session (SMTC) reports whatever is playing, including a player the webview cannot
+/// see: the YouTube embed is cross-origin, so its audio never reaches the page's own media session.
+#[cfg(windows)]
+mod music {
+    use super::SYSTEM_MUSIC;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+    };
+
+    /// True when any session the system knows about is playing.
+    fn read(cache: &mut Option<Manager>) -> windows::core::Result<bool> {
+        if cache.is_none() {
+            *cache = Some(Manager::RequestAsync()?.join()?);
+        }
+        let sessions = cache.as_ref().expect("just set").GetSessions()?;
+        for i in 0..sessions.Size()? {
+            if sessions.GetAt(i)?.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Follows the system's media session on a thread of its own: the WinRT call blocks until the
+    /// session manager answers, so it must not run on the window's thread.
+    pub fn watch() {
+        std::thread::spawn(|| {
+            // This thread only reads and never shows a window, so a multi-threaded apartment suits it.
+            let _ = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_MULTITHREADED,
+                )
+            };
+            let mut cache = None;
+            loop {
+                match read(&mut cache) {
+                    Ok(playing) => SYSTEM_MUSIC.store(playing, Ordering::Relaxed),
+                    Err(_) => {
+                        // No manager (yet, or any more): drop it and ask again next round.
+                        cache = None;
+                        SYSTEM_MUSIC.store(false, Ordering::Relaxed);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+}
 
 #[derive(Default)]
 struct Store {
@@ -47,6 +110,13 @@ fn get_events(store: State<Store>) -> Feed {
 #[tauri::command]
 async fn scan_now(app: AppHandle) -> Feed {
     refresh(&app).await
+}
+
+/// Whether the system's media session reports music playing. Only Windows can see this; everywhere else
+/// it stays false and the page's own players are all there is.
+#[tauri::command]
+fn music_playing() -> bool {
+    SYSTEM_MUSIC.load(Ordering::Relaxed)
 }
 
 /// Replaces all scheduled reminders with `reminders` (the UI owns the saved list).
@@ -180,6 +250,8 @@ pub fn run() {
                 *app.state::<Store>().feed.lock().unwrap() = feed;
             }
             spawn_scanner(handle.clone());
+            #[cfg(windows)]
+            music::watch();
             #[cfg(desktop)]
             {
                 spawn_reminder_timer(handle);
@@ -194,7 +266,7 @@ pub fn run() {
                 let _ = _window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![get_events, scan_now, sync_reminders])
+        .invoke_handler(tauri::generate_handler![get_events, scan_now, sync_reminders, music_playing])
         .run(tauri::generate_context!())
         .expect("error while running G-RaveON");
 }

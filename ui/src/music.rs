@@ -1,13 +1,13 @@
-//! Whether music is playing, for the hero's headphones. The webview only sees its own page, so this
-//! reads the two ways the page can know: an <audio> or <video> element that is running, or a media
-//! session (the player the page shares with the system) that reports "playing". Music playing in
-//! another program is invisible from here.
+//! Whether music is playing, for the hero's headphones. In the app Windows' own media session answers
+//! even for sound the page cannot see: the YouTube embed is cross-origin, so its playback never reaches
+//! this page's media session. The page's own players stay the fallback (they are the only view the
+//! website has), and they are read first, because that costs nothing and needs no round trip.
 
 use wasm_bindgen::{closure::Closure, JsCast};
 
-/// True while something audible in the page is past its start and before its end, or while the page's
-/// media session says it is playing.
-fn playing() -> bool {
+/// True while the page's media session (the player it shares with the system) says "playing", or while
+/// an <audio> or <video> element in the page is past its start and before its end.
+fn page_playing() -> bool {
     let Some(win) = web_sys::window() else {
         return false;
     };
@@ -49,11 +49,21 @@ fn apply(on: bool) {
     }
 }
 
-/// Follows the page for the rest of the session, twice a second at most: a media session reports no
-/// event when its state changes, so a slow poll stays the simplest way to hear it start and stop.
+/// The page's own answer first, then the system's media session, which only the app can ask.
+async fn playing() -> bool {
+    page_playing() || crate::bridge::system_music().await
+}
+
+fn poll() {
+    wasm_bindgen_futures::spawn_local(async { apply(playing().await) });
+}
+
+/// Follows the page, and in the app the system's media session, for the rest of the session, twice a
+/// second at most: a media session reports no event when its state changes, so a slow poll stays the
+/// simplest way to hear it start and stop.
 pub fn watch() {
-    apply(playing());
-    let tick = Closure::<dyn FnMut()>::new(|| apply(playing()));
+    poll();
+    let tick = Closure::<dyn FnMut()>::new(poll);
     if let Some(win) = web_sys::window() {
         let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(
             tick.as_ref().unchecked_ref(),
