@@ -694,11 +694,18 @@ fn page_lacks_event(html: &str) -> bool {
     })
 }
 
-/// Every JSON-LD object on a page (`@graph` lists flattened).
+/// Every JSON-LD object on a page (`@graph` lists flattened). Only a `<script>` carries the JSON:
+/// a `<link rel="alternate" type="application/ld+json">` only points at it, and reading that link as
+/// if it were the script swallowed the event that followed, hiding live nights (goabase does this).
 fn json_ld(html: &str) -> Vec<Value> {
+    const MARKER: &str = "application/ld+json";
     let mut out = Vec::new();
     let mut rest = html;
-    while let Some(i) = rest.find("application/ld+json") {
+    while let Some(i) = rest.find(MARKER) {
+        if !rest[..i].rfind('<').is_some_and(|s| rest[s..i].starts_with("<script")) {
+            rest = &rest[i + MARKER.len()..];
+            continue;
+        }
         rest = &rest[i..];
         let Some(open) = rest.find('>') else { break };
         let Some(len) = rest[open..].find("</script>") else { break };
@@ -1133,6 +1140,18 @@ mod tests {
         assert!(page_lacks_event(&live.replace("EventScheduled", "EventCancelled")));
         assert!(page_lacks_event(&live.replace("EventScheduled", "EventPostponed")));
         assert!(page_lacks_event("<html><body>Page not found</body></html>"));
+    }
+
+    #[test]
+    fn a_link_to_json_ld_does_not_hide_the_event_script() {
+        // goabase puts <link rel="alternate" type="application/ld+json"> before its event script.
+        let html = r#"<html><head><link href="https://www.goabase.net/list" rel="alternate"
+          type="application/ld+json" title="Parties"></head><body>
+          <script type="application/ld+json">{"@context":"https://schema.org","@type":"MusicEvent",
+          "name":"Good Morning Bruggen","startDate":"2026-12-02T05:00:00+01:00",
+          "eventStatus":"https://schema.org/EventScheduled"}</script></body></html>"#;
+        assert_eq!(json_ld(html).len(), 1);
+        assert!(!page_lacks_event(html));
     }
 
     #[tokio::test]
