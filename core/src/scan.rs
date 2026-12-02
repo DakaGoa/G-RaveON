@@ -123,6 +123,25 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
     if prev.version == FEED_VERSION {
         crate::carry_cancelled(&prev.events, &mut events, &today, &complete, &listed);
     }
+    // A source can stop listing a night that is still on: urbanbug moves live acts off its parties
+    // list, and a listing only covers the pages that were read. Before hiding a night, read its own
+    // page; only a page that is gone, no longer carries an event, or marks it cancelled means the
+    // source really dropped it.
+    let flagged: Vec<(String, String)> = events
+        .iter()
+        .filter(|e| e.cancelled && !e.url.is_empty())
+        .map(|e| (e.id.clone(), e.url.clone()))
+        .collect();
+    if !flagged.is_empty() {
+        let client = &http;
+        let still_on =
+            still_scheduled(flagged, |url| async move { page_dropped(client, &url).await }).await;
+        for e in events.iter_mut().filter(|e| e.cancelled) {
+            if still_on.contains(&e.id) {
+                e.cancelled = false;
+            }
+        }
+    }
     let mut places = prev.places.clone();
     geocode(&http, &mut events, &mut places).await;
     events.sort_by(|a, b| a.start.cmp(&b.start));
@@ -626,6 +645,55 @@ async fn fetch_text(http: &Client, url: &str) -> Res<String> {
     Ok(http.get(url).send().await?.error_for_status()?.text().await?)
 }
 
+/// Whether an event's own page confirms the night is off. A page that answers with a normal event
+/// is proof it was only missing from a listing, so the night must not be cancelled.
+/// An unreachable page proves nothing either way.
+async fn page_dropped(http: &Client, url: &str) -> bool {
+    let Ok(resp) = http.get(url).send().await else { return false };
+    if matches!(resp.status().as_u16(), 404 | 410) {
+        return true;
+    }
+    if !resp.status().is_success() {
+        return false; // blocked or a server error: no proof of a drop
+    }
+    let Ok(html) = resp.text().await else { return false };
+    page_lacks_event(&html)
+}
+
+/// The nights still on: every night flagged as cancelled whose own page, read by `page_dropped`, did
+/// not drop it. An inverted read here would hide a live night and keep a dead one up.
+async fn still_scheduled<F, Fut>(flagged: Vec<(String, String)>, page_dropped: F) -> HashSet<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    stream::iter(flagged)
+        .map(|(id, url)| {
+            let page = page_dropped(url);
+            async move { (!page.await).then_some(id) }
+        })
+        .buffer_unordered(3)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The page no longer offers a scheduled event: none at all, or every event on it marked cancelled
+/// or postponed.
+fn page_lacks_event(html: &str) -> bool {
+    let events: Vec<Value> = json_ld(html).into_iter().filter(|d| is_event(d)).collect();
+    if events.is_empty() {
+        return true;
+    }
+    events.iter().all(|d| {
+        d["eventStatus"]
+            .as_str()
+            .is_some_and(|s| s.contains("Cancelled") || s.contains("Postponed"))
+    })
+}
+
 /// Every JSON-LD object on a page (`@graph` lists flattened).
 fn json_ld(html: &str) -> Vec<Value> {
     let mut out = Vec::new();
@@ -1052,6 +1120,30 @@ mod tests {
         assert_eq!(e.fee, "2000 RSD");
         assert_eq!(e.kind, Kind::Party);
         assert!(e.genres.contains(&"Goa Trance".to_string()));
+    }
+
+    #[test]
+    fn a_live_page_keeps_a_night_dropped_from_the_listing() {
+        let live = r#"<html><script type="application/ld+json">{"@context":"https://schema.org",
+          "@type":"MusicEvent","name":"Goa Experience 41","startDate":"2026-12-05T23:00:00+01:00",
+          "eventStatus":"https://schema.org/EventScheduled"}</script></html>"#;
+        // Still advertised on its own page: a listing that stopped showing it is not a cancellation.
+        assert!(!page_lacks_event(live));
+        // The page explicitly says cancelled, or no longer holds an event at all.
+        assert!(page_lacks_event(&live.replace("EventScheduled", "EventCancelled")));
+        assert!(page_lacks_event(&live.replace("EventScheduled", "EventPostponed")));
+        assert!(page_lacks_event("<html><body>Page not found</body></html>"));
+    }
+
+    #[tokio::test]
+    async fn only_a_dropped_page_cancels_a_flagged_night() {
+        let flagged = vec![
+            ("listed-live".to_string(), "https://urbanbug.net/live".to_string()),
+            ("page-gone".to_string(), "https://urbanbug.net/gone".to_string()),
+        ];
+        // Still advertised on its own page: stays scheduled. Its page gone: cancelled.
+        let still_on = still_scheduled(flagged, |url| async move { url.ends_with("/gone") }).await;
+        assert_eq!(still_on, HashSet::from(["listed-live".to_string()]));
     }
 
     #[test]
