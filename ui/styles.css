@@ -939,6 +939,60 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
 }
 :root[data-motion="off"], :root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after { animation: none !important; transition: none !important; }
 
+/* The Om mandala turns at the middle of each edge, outside the reading column. Black is the
+   picture's own plate: `screen` blends it away on both themes without touching the neon. The halo
+   behind it is what makes the mark read as a light burned into the edge of the page. */
+.om-side {
+  position: fixed;
+  top: 50%;
+  z-index: 2;
+  width: clamp(84px, 10vw, 180px);
+  aspect-ratio: 1;
+  translate: 0 -50%;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+.om-side::before {
+  content: "";
+  position: absolute;
+  inset: -22%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(216, 180, 254, 0.62),
+    rgba(236, 72, 153, 0.34) 38%,
+    rgba(56, 189, 248, 0.16) 60%,
+    transparent 74%
+  );
+  filter: blur(9px);
+  opacity: 0.6;
+  animation: om-shine 5.5s ease-in-out infinite alternate;
+}
+.om-side > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-user-drag: none;
+  filter: saturate(1.55) brightness(1.32) contrast(1.08);
+  animation: om-turn 120s linear infinite, om-breathe 9s ease-in-out infinite alternate;
+}
+.om-side.left { left: 10px; }
+.om-side.right { right: 10px; }
+@keyframes om-turn { to { rotate: 360deg; } }
+@keyframes om-breathe { from { opacity: 0.46; } to { opacity: 0.85; } }
+/* The halo swells and fades on its own beat, so the edge glints instead of holding one level. */
+@keyframes om-shine {
+  from { opacity: 0.34; scale: 0.93; }
+  to { opacity: 0.9; scale: 1.07; }
+}
+/* A phone's edges are the content itself, so only a hint of the mandala stays. */
+@media (max-width: 720px) {
+  .om-side { width: 62px; }
+  .om-side::before { opacity: 0.34; }
+  .om-side > img { opacity: 0.5; }
+}
+
 /* Admin page (only the admin account sees it) */
 .admin { padding-top: 28px; padding-bottom: 60px; }
 .admin-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }

@@ -1,5 +1,6 @@
 //! Platform bridge: inside the Tauri app (Windows/Android) calls go to the Rust backend,
 //! on the website they use the hosted feed, localStorage and browser notifications.
+use leptos::prelude::RwSignal;
 use rave_core::Feed;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
@@ -379,8 +380,14 @@ pub fn apply_motion() {
     }
 }
 
-pub fn reload_page() {
-    let _ = window().location().reload();
+std::thread_local! {
+    /// The Settings choice, so the hero's loop can follow it without a reload.
+    static MOTION: RwSignal<bool> = RwSignal::new(motion_on());
+}
+
+/// The current Animations choice, reactive so the hero starts or stops in place.
+pub fn motion() -> RwSignal<bool> {
+    MOTION.with(|m| *m)
 }
 
 fn js_err(e: JsValue) -> String {

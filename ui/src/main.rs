@@ -483,6 +483,10 @@ fn App() -> impl IntoView {
                     }
                 })
         }}
+        // The Om mandala turns at the middle of both edges, out of the reading column and of every
+        // click; it is decoration, so screen readers skip it.
+        <span class="om-side left" aria-hidden="true"><img src="om-mandala.webp" alt="" /></span>
+        <span class="om-side right" aria-hidden="true"><img src="om-mandala.webp" alt="" /></span>
         <div class="toast" role="status" aria-live="polite" class:show=move || ctx.toast.with(Option::is_some)>
             {move || ctx.toast.get()}
         </div>
@@ -610,9 +614,11 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
     let ctx = ctx();
     let feed = ctx.feed;
     let canvas = NodeRef::<leptos::html::Canvas>::new();
+    let motion = bridge::motion();
     Effect::new(move |_| {
         if let Some(c) = canvas.get() {
-            mandala::start(c, bridge::motion_on());
+            // The Settings choice is reactive, so the loop starts or stops in place.
+            mandala::start(c, motion.get());
         }
     });
     let scanning = RwSignal::new(false);

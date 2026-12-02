@@ -10,7 +10,7 @@ pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> imp
     let ctx = ctx();
     let open = RwSignal::new(false);
     // On a phone that asks for reduced motion the hero would stand still; this can override it.
-    let motion = RwSignal::new(bridge::motion_on());
+    let motion = bridge::motion();
     // A click anywhere else closes the menu; its own clicks stop before they reach the window.
     let _ = window_event_listener(ev::click, move |_| open.set(false));
     let go = move |d: Dialog| {
@@ -63,10 +63,9 @@ pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> imp
                                             on:click=move |_| {
                                                 if motion.get_untracked() != value {
                                                     bridge::save_motion(value);
+                                                    // The stylesheet and the hero's loop both follow
+                                                    // this, so the change lands without a reload.
                                                     motion.set(value);
-                                                    // The hero's drawing loop starts once per load, so pick
-                                                    // up the new choice (and the CSS) with a reload.
-                                                    bridge::reload_page();
                                                 }
                                             }
                                         >
