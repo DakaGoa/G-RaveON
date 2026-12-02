@@ -174,32 +174,31 @@ button { cursor: pointer; }
   z-index: 1;
   right: var(--gutter);
   top: max(calc(74px + clamp(160px, 32vw, 340px) * 0.5625), calc(50% + 84px));
-  width: max-content;
-  max-width: min(16rem, 62vw);
+  max-width: 15rem;
   margin: 0;
-  padding: 0.55em 0.95em;
-  border-radius: 12px;
-  /* Black letters on an orange fill: over the neon artwork the orange type this used to be could not
-     be read. The fill is the orange; the words stay black on top of it. */
-  color: #08010f;
-  background: linear-gradient(180deg, color-mix(in oklab, var(--house) 84%, #fff 16%), var(--house));
+  color: color-mix(in oklab, var(--house) 90%, var(--ink));
   font: 500 clamp(0.66rem, 0.95vw, 0.78rem) / 1.6 var(--display);
   letter-spacing: 0.16em;
   text-align: right;
   text-wrap: balance;
-  /* The plate carries the light now, breathing slowly around its edge. */
-  animation: journey-plate 4.8s ease-in-out infinite;
+  /* Lit rather than muted: the line glows and its light slowly breathes. */
+  text-shadow:
+    0 0 8px color-mix(in oklab, var(--house) 78%, transparent),
+    0 0 24px color-mix(in oklab, var(--house) 46%, transparent);
+  animation: journey-glow 4.8s ease-in-out infinite;
 }
-@keyframes journey-plate {
+@keyframes journey-glow {
   0%, 100% {
-    box-shadow:
-      0 14px 30px -18px color-mix(in oklab, var(--house) 82%, transparent),
-      0 0 0 1px rgba(0, 0, 0, 0.5);
+    text-shadow:
+      0 0 8px color-mix(in oklab, var(--house) 78%, transparent),
+      0 0 24px color-mix(in oklab, var(--house) 46%, transparent),
+      0 0 40px color-mix(in oklab, var(--house) 22%, transparent);
   }
   50% {
-    box-shadow:
-      0 16px 44px -14px color-mix(in oklab, var(--house) 96%, transparent),
-      0 0 0 1px rgba(0, 0, 0, 0.5);
+    text-shadow:
+      0 0 12px color-mix(in oklab, var(--house) 92%, transparent),
+      0 0 34px color-mix(in oklab, var(--house) 60%, transparent),
+      0 0 64px color-mix(in oklab, var(--house) 34%, transparent);
   }
 }
 /* The sun behind the line: a hot disc where the words centre, under them (a negative z-index inside
@@ -246,17 +245,14 @@ button { cursor: pointer; }
 @media (min-width: 1400px) {
   .hero-journey { right: calc(var(--gutter) + 56px); }
 }
-/* The black overline above the plate: dark enough to sit on the artwork, naming the line it opens. */
 .hero-journey::before {
   content: "";
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
+  display: block;
   width: 46px;
-  height: 2px;
-  border-radius: 2px;
-  background: #08010f;
-  box-shadow: 0 0 10px rgba(0, 0, 0, 0.6);
+  height: 1px;
+  margin: 0 0 10px auto;
+  background: linear-gradient(90deg, transparent, var(--house));
+  box-shadow: 0 0 10px var(--house);
 }
 /* The start-up banner's event picture: its own row at the top right of the hero, so it can never
    land on the pills above, the title or the lede below, whatever the window size. The mask fades
@@ -892,6 +888,7 @@ a.hero-pic:hover, a.hero-pic:focus-visible { opacity: 1; border-color: var(--mut
 .sheet .video-admin { display: grid; gap: 10px; }
 .sheet .video-admin .field { max-width: 34rem; }
 .sheet .video-admin .actions { padding: 0; }
+.sheet .video-admin .upload { justify-self: start; }
 .pre { margin: 0; max-width: 75ch; white-space: pre-line; overflow-wrap: anywhere; }
 .map iframe { display: block; width: 100%; height: 340px; margin-bottom: 14px; border: 0; border-radius: 16px; background: var(--night-3); }
 

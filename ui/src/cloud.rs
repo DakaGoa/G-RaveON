@@ -781,6 +781,42 @@ pub async fn upload_flyer(ctx: Ctx, file: web_sys::File) -> Result<String, Strin
     }
 }
 
+const VIDEO_MAX_BYTES: f64 = 25.0 * 1024.0 * 1024.0;
+
+/// Uploads a video for the signed-in admin into the public `videos` bucket (or `flyers` when the
+/// project has no `videos` bucket yet), into the uploader's own folder, and returns its link.
+pub async fn upload_event_video(ctx: Ctx, file: web_sys::File) -> Result<String, String> {
+    let Some(s) = fresh(ctx).await else { return Err("Sign in to upload a video.".into()) };
+    let kind = file.type_();
+    let ext = match kind.as_str() {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        _ => return Err("Choose an MP4, WebM or MOV video.".into()),
+    };
+    if file.size() > VIDEO_MAX_BYTES {
+        return Err("This video is larger than 25 MB. Choose a shorter one.".into());
+    }
+    let path = format!("{}/{}-{}.{ext}", s.user_id, bridge::now_ms() as u64, (js_sys::Math::random() * 1e9) as u64);
+    let headers = [("apikey", SUPABASE_KEY.to_string()), ("Authorization", format!("Bearer {}", s.access_token)), ("Content-Type", kind)];
+    for bucket in ["videos", "flyers"] {
+        let body = file.clone().into();
+        match bridge::http("POST", &format!("{SUPABASE_URL}/storage/v1/object/{bucket}/{path}"), &headers, Some(&body)).await {
+            Ok((200..=299, _)) => return Ok(format!("{SUPABASE_URL}/storage/v1/object/public/{bucket}/{path}")),
+            Ok((_, text)) => {
+                let text = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(str::to_string));
+                // A bucket that does not exist yet is worth skipping; any other refusal stands.
+                if text.as_deref().is_some_and(|m| m.contains("Bucket not found")) {
+                    continue;
+                }
+                return Err(text.map(|m| format!("The upload failed: {m}")).unwrap_or_else(|| "The upload failed. Try again.".into()));
+            }
+            Err(_) => return Err("No connection. Try again when you're online.".into()),
+        }
+    }
+    Err("This site has no storage for videos yet. Paste a YouTube or video link instead.".into())
+}
+
 /// All admin edits (public data: they are applied for everyone).
 pub async fn edits() -> Vec<Edit> {
     call("GET", "/rest/v1/event_overrides?select=event_id,data,hidden,updated_at&order=updated_at.desc", None, None, None)

@@ -166,6 +166,25 @@ pub fn EventSheet(event: Event) -> impl IntoView {
     let video = RwSignal::new(event.video.clone());
     let video_busy = RwSignal::new(false);
     let video_msg = RwSignal::new(None::<String>);
+    let video_upload_busy = RwSignal::new(false);
+    let video_upload_msg = RwSignal::new(None::<String>);
+    let pick_video = move |ev: leptos::ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        let Some(file) = input.files().and_then(|l| l.get(0)) else { return };
+        input.set_value(""); // so picking the same file again still uploads
+        video_upload_busy.set(true);
+        video_upload_msg.set(None);
+        spawn_local(async move {
+            match cloud::upload_event_video(ctx, file).await {
+                Ok(url) => {
+                    video.set(url);
+                    video_upload_msg.set(Some("Uploaded. Save the video to put it on this page.".into()));
+                }
+                Err(e) => video_upload_msg.set(Some(e)),
+            }
+            video_upload_busy.set(false);
+        });
+    };
     let video_for_save = event.id.clone();
     let save_video = Callback::new(move |_: ()| {
         let link = video.get_untracked().trim().to_string();
@@ -333,7 +352,7 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                             <div class="video-admin">
                                 <h3>"Video"</h3>
                                 <p class="hint">
-                                    "Admin only. Paste a YouTube link or a direct video link (.mp4): everyone sees it here, above the map."
+                                    "Admin only. Paste a YouTube or video link, or upload a video from this device: everyone sees it here, above the map."
                                 </p>
                                 <label class="field">
                                     <span>"Video link"</span>
@@ -344,6 +363,17 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                                         on:input=move |ev| video.set(event_target_value(&ev))
                                     />
                                 </label>
+                                <label class="ghost upload" class:busy=move || video_upload_busy.get()>
+                                    {move || if video_upload_busy.get() { "Uploading…" } else { "Upload video" }}
+                                    <input
+                                        type="file"
+                                        class="sr-only"
+                                        accept="video/mp4,video/webm,video/quicktime"
+                                        disabled=move || video_upload_busy.get()
+                                        on:change=pick_video
+                                    />
+                                </label>
+                                <p class="hint">"MP4, WebM or MOV, up to 25 MB. Uploading fills in the link above; save to publish it."</p>
                                 <div class="actions">
                                     <button class="button" disabled=move || video_busy.get() on:click=move |_| save_video.run(())>
                                         {move || if video_busy.get() { "Saving…" } else { "Save video" }}
