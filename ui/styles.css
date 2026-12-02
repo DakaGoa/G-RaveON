@@ -14,6 +14,8 @@
   --house: #ff9a1f;
   --trance: #ff3ec8;
   --psytrance: #c6ff1a;
+  /* The sun behind the opening line: hot amber, warmed further towards the family's orange. */
+  --sun: #ffb347;
   --uv: linear-gradient(100deg, var(--trance), #8a5bff 45%, var(--techno));
   --display: "Unbounded", "Segoe UI", system-ui, sans-serif;
   --text: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
@@ -147,6 +149,23 @@ button { cursor: pointer; }
   box-shadow: 0 0 10px 2px color-mix(in oklab, var(--psytrance) 75%, transparent);
 }
 @keyframes globe-sweep { to { rotate: 360deg; } }
+/* While something is playing, the headphones come on: the planet rocks on its arcs, the arcs run
+   faster, and the ring's light beats, so the hero reads as listening and not only as turning. The
+   page writes data-music="on" on <html> while music runs; Settings → Animations still stops it. */
+:root[data-music="on"] .globe {
+  opacity: 1;
+  transform-origin: 50% 92%;
+  animation: headphone-rock 2.4s ease-in-out infinite;
+}
+:root[data-music="on"] .hero-globe {
+  animation-duration: 90s, 7s, 3.6s;
+  filter: saturate(1.35) brightness(1.22);
+}
+:root[data-music="on"] .globe-orbit { animation-duration: 8s; }
+:root[data-music="on"] .globe-sat { animation-duration: 3.4s; }
+:root[data-music="on"] .globe-sat::before { animation: headphone-beat 0.62s ease-in-out infinite; }
+@keyframes headphone-rock { 0%, 100% { rotate: -1.6deg; } 50% { rotate: 1.6deg; } }
+@keyframes headphone-beat { 50% { scale: 1.8; opacity: 0.5; } }
 
 /* Where the poster and the heartbeat end, this line names what they open: right-aligned under
    both, out of the headline's way. */
@@ -157,12 +176,71 @@ button { cursor: pointer; }
   top: max(calc(74px + clamp(160px, 32vw, 340px) * 0.5625), calc(50% + 84px));
   max-width: 15rem;
   margin: 0;
-  color: var(--mute);
+  color: color-mix(in oklab, var(--house) 90%, var(--ink));
   font: 500 clamp(0.66rem, 0.95vw, 0.78rem) / 1.6 var(--display);
   letter-spacing: 0.16em;
   text-align: right;
   text-wrap: balance;
+  /* Lit rather than muted: the line glows and its light slowly breathes. */
+  text-shadow:
+    0 0 8px color-mix(in oklab, var(--house) 78%, transparent),
+    0 0 24px color-mix(in oklab, var(--house) 46%, transparent);
+  animation: journey-glow 4.8s ease-in-out infinite;
 }
+@keyframes journey-glow {
+  0%, 100% {
+    text-shadow:
+      0 0 8px color-mix(in oklab, var(--house) 78%, transparent),
+      0 0 24px color-mix(in oklab, var(--house) 46%, transparent),
+      0 0 40px color-mix(in oklab, var(--house) 22%, transparent);
+  }
+  50% {
+    text-shadow:
+      0 0 12px color-mix(in oklab, var(--house) 92%, transparent),
+      0 0 34px color-mix(in oklab, var(--house) 60%, transparent),
+      0 0 64px color-mix(in oklab, var(--house) 34%, transparent);
+  }
+}
+/* The sun behind the line: a hot disc where the words centre, under them (a negative z-index inside
+   the line's own stacking context), with slow rays and a halo that breathes. */
+.journey-sun {
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: 50%;
+  width: 8rem;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(
+    circle,
+    #fffdf3 0 9%,
+    var(--sun) 30%,
+    color-mix(in oklab, var(--house) 78%, transparent) 46%,
+    transparent 68%
+  );
+  box-shadow:
+    0 0 22px 6px color-mix(in oklab, var(--sun) 48%, transparent),
+    0 0 64px 22px color-mix(in oklab, var(--house) 22%, transparent);
+  animation: sun-breathe 5.4s ease-in-out infinite;
+}
+/* The rays turn slowly past the disc, fading at both ends so the sun has no hard edge. */
+.journey-sun::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    color-mix(in oklab, var(--house) 62%, transparent) 0deg 1.6deg,
+    transparent 1.6deg 14deg
+  );
+  mask-image: radial-gradient(closest-side, transparent 46%, #000 58%, transparent 100%);
+  animation: sun-rays 52s linear infinite;
+}
+@keyframes sun-breathe { 50% { opacity: 0.84; scale: 1.06; } }
+@keyframes sun-rays { to { rotate: 360deg; } }
 /* From 1400px the Om mandala sits in the right gutter at this height, so the line keeps clear of it. */
 @media (min-width: 1400px) {
   .hero-journey { right: calc(var(--gutter) + 56px); }
@@ -173,8 +251,8 @@ button { cursor: pointer; }
   width: 46px;
   height: 1px;
   margin: 0 0 10px auto;
-  background: linear-gradient(90deg, transparent, var(--trance));
-  box-shadow: 0 0 8px var(--trance);
+  background: linear-gradient(90deg, transparent, var(--house));
+  box-shadow: 0 0 10px var(--house);
 }
 /* The start-up banner's event picture: its own row at the top right of the hero, so it can never
    land on the pills above, the title or the lede below, whatever the window size. The mask fades
@@ -1132,6 +1210,8 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
   .hero { min-height: 620px; }
   /* Under the heartbeat and the brain, just above the headline. */
   .hero-journey { top: 356px; max-width: 13rem; }
+  /* A phone's line is narrower, so its sun shrinks with it. */
+  .journey-sun { width: 6.4rem; }
   .hero-pic {
     position: absolute;
     top: calc(62px + env(safe-area-inset-top));

@@ -4,6 +4,7 @@ mod alerts;
 mod bridge;
 mod cloud;
 mod map;
+mod music;
 mod pages;
 mod settings;
 mod sheet;
@@ -194,6 +195,7 @@ fn main() {
         }
     }));
     bridge::apply_motion();
+    music::watch();
     leptos::mount::mount_to_body(App);
 }
 
@@ -697,7 +699,11 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
                 </svg>
             </div>
             // The poster and the heartbeat open the page; this names what they start.
-            <p class="hero-journey">"Starting point of an inner journey"</p>
+            // The line starts out under a low sun, whose light sits behind the words it opens with.
+            <p class="hero-journey">
+                <span class="journey-sun" aria-hidden="true"></span>
+                "Starting point of an inner journey"
+            </p>
             <div class="top-bar">
                 <Show when=move || ctx.is_admin.get()>
                     <a class="pill admin-link" href="#admin" title="Review submissions and edit events">
