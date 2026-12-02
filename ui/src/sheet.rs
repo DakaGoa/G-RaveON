@@ -149,7 +149,7 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                             let mut list: Vec<(usize, Event)> = f
                                 .events
                                 .iter()
-                                .filter(|x| x.id != e.id && !crate::ended(x, &today) && day(&x.start) <= horizon.as_str())
+                                .filter(|x| x.id != e.id && !x.cancelled && !crate::ended(x, &today) && day(&x.start) <= horizon.as_str())
                                 .filter_map(|x| {
                                     let shared = x.genres.iter().filter(|g| e.genres.contains(g)).count();
                                     (shared > 0).then(|| (shared, x.clone()))

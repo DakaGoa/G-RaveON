@@ -44,6 +44,9 @@ jobs:
       - name: Build website
         working-directory: ui
         run: trunk build --release --public-url ./
+      # One crawlable, shareable page per event (with its flyer in the link preview) plus sitemap.xml.
+      - name: Event pages
+        run: python3 scripts/event-pages.py
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ui/dist

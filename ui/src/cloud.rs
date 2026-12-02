@@ -312,17 +312,21 @@ pub async fn update_submission(ctx: Ctx, id: i64, fields: Value) -> Result<(), A
 }
 
 /// An organiser correcting their own submission: the database only allows the account that sent it.
-pub async fn update_my_submission(ctx: Ctx, id: i64, fields: Value) -> Result<(), ApiError> {
+/// Answers `true` when the edit changed something and went back to review, `false` when the row was
+/// already up to date and stayed as it was.
+pub async fn update_my_submission(ctx: Ctx, id: i64, fields: Value) -> Result<bool, ApiError> {
     let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Please sign in first.".into() })?;
-    call(
+    let reply = call(
         "POST",
         "/rest/v1/rpc/my_update_submission",
         Some(json!({ "sub_id": id, "fields": fields })),
         Some(&s.access_token),
         None,
     )
-    .await
-    .map(|_| ())
+    .await?;
+    reply
+        .as_bool()
+        .ok_or(ApiError { status: 500, message: "The server sent an unexpected reply.".into() })
 }
 
 /// Uploads the signed-in user's calendar (.ics text) to the public `calendars` bucket and returns the
@@ -387,6 +391,8 @@ pub struct Message {
     pub body: String,
     pub handled: bool,
     pub created_at: String,
+    /// The answer the admin sent from the inbox (empty until they answered).
+    pub reply: String,
 }
 
 /// The inbox, newest first (the database answers an empty list for anyone but the admin).
@@ -404,6 +410,7 @@ pub async fn admin_messages(ctx: Ctx) -> Vec<Message> {
                 body: r["body"].as_str().unwrap_or_default().into(),
                 handled: r["handled"].as_bool().unwrap_or(false),
                 created_at: r["created_at"].as_str().unwrap_or_default().into(),
+                reply: r["reply"].as_str().unwrap_or_default().into(),
             })
         })
         .collect()
@@ -411,6 +418,84 @@ pub async fn admin_messages(ctx: Ctx) -> Vec<Message> {
 
 pub async fn set_message_handled(ctx: Ctx, id: i64, done: bool) -> Result<(), ApiError> {
     admin_call(ctx, "admin_set_message_handled", json!({ "msg_id": id, "done": done })).await.map(|_| ())
+}
+
+/// Records the answer in the inbox and marks the message handled.
+pub async fn reply_message(ctx: Ctx, id: i64, reply: &str) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_reply_message", json!({ "msg_id": id, "msg_reply": reply })).await.map(|_| ())
+}
+
+/// EmailJS ids for answering from the inbox: the admin's own mailbox sends the reply.
+#[derive(Clone, PartialEq, Default)]
+pub struct MailSetup {
+    pub service_id: String,
+    pub template_id: String,
+    pub public_key: String,
+}
+
+impl MailSetup {
+    /// Whether the one-time EmailJS setup was finished.
+    pub fn ready(&self) -> bool {
+        !self.service_id.trim().is_empty()
+            && !self.template_id.trim().is_empty()
+            && !self.public_key.trim().is_empty()
+    }
+}
+
+/// The ids the admin saved (all empty until email replies are set up).
+pub async fn mail_setup() -> MailSetup {
+    let v = call(
+        "GET",
+        "/rest/v1/mail_settings?id=eq.1&select=service_id,template_id,public_key",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let Some(r) = v.ok().and_then(|v| v.as_array().and_then(|a| a.first().cloned())) else {
+        return MailSetup::default();
+    };
+    MailSetup {
+        service_id: r["service_id"].as_str().unwrap_or_default().into(),
+        template_id: r["template_id"].as_str().unwrap_or_default().into(),
+        public_key: r["public_key"].as_str().unwrap_or_default().into(),
+    }
+}
+
+pub async fn save_mail_setup(ctx: Ctx, m: &MailSetup) -> Result<(), ApiError> {
+    admin_call(
+        ctx,
+        "admin_save_mail",
+        json!({
+            "mail_service": m.service_id,
+            "mail_template": m.template_id,
+            "mail_key": m.public_key
+        }),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Sends the answer to the person who wrote, from the admin's own mailbox (EmailJS).
+pub async fn email_reply(setup: &MailSetup, to: &str, subject: &str, message: &str) -> Result<(), ApiError> {
+    let body = json!({
+        "service_id": setup.service_id.trim(),
+        "template_id": setup.template_id.trim(),
+        "user_id": setup.public_key.trim(),
+        "template_params": { "to_email": to.trim(), "subject": subject, "message": message },
+    });
+    match bridge::post_json("https://api.emailjs.com/api/v1.0/email/send", &body.to_string()).await {
+        Ok((status, _)) if (200..300).contains(&status) => Ok(()),
+        Ok((_, text)) => Err(ApiError {
+            status: 502,
+            message: if text.trim().is_empty() {
+                "The mail service refused the reply.".into()
+            } else {
+                format!("The mail service refused the reply: {}", text.trim())
+            },
+        }),
+        Err(e) => Err(ApiError { status: 0, message: format!("Could not reach the mail service. {e}") }),
+    }
 }
 
 /// Unread messages in the inbox (0 for anyone but the admin).

@@ -96,7 +96,7 @@ pub fn plays(e: &Event, artist: &str) -> bool {
 pub fn alert_hits(events: &[Event], follows: &[String], searches: &[Search], today: &str) -> Vec<(Event, Vec<String>)> {
     events
         .iter()
-        .filter(|e| !crate::ended(e, today))
+        .filter(|e| !e.cancelled && !crate::ended(e, today))
         .filter_map(|e| {
             let mut why: Vec<String> = follows.iter().filter(|a| plays(e, a)).cloned().collect();
             why.extend(searches.iter().filter(|s| matches(e, &s.filters)).map(|s| s.name.clone()));

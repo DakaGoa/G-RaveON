@@ -14,7 +14,7 @@ pub fn artist_href(name: &str) -> String {
 
 fn upcoming(events: Vec<Event>) -> Vec<Event> {
     let today = bridge::today();
-    events.into_iter().filter(|e| !ended(e, &today)).collect()
+    events.into_iter().filter(|e| !e.cancelled && !ended(e, &today)).collect()
 }
 
 fn list(events: Vec<Event>) -> impl IntoView {

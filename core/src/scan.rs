@@ -103,6 +103,10 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
     let mut seen = HashSet::new();
     events.retain(|e| seen.insert(e.id.clone()));
     let mut events = merge_duplicates(events);
+    // A night a source dropped since the last scan is cancelled, not silently gone.
+    if prev.version == FEED_VERSION {
+        crate::carry_cancelled(&prev.events, &mut events, &today);
+    }
     let mut places = prev.places.clone();
     geocode(&http, &mut events, &mut places).await;
     events.sort_by(|a, b| a.start.cmp(&b.start));
@@ -449,6 +453,7 @@ fn ld_event(d: &Value, source: &str, page: &Page) -> Option<Event> {
         url: page.url.clone(),
         image,
         source: source.into(),
+        cancelled: false,
         modified: page.lastmod.clone(),
         venue: decode_entities(&join_nonempty(&[s(&place["name"]), street])),
         lat: num(&place["geo"]["latitude"]),
@@ -726,6 +731,7 @@ async fn goabase(http: &Client, prev: &[Event]) -> Res<Vec<Event>> {
                 // The list links the small thumbnail; the same flyer is also served large.
                 image: p["urlImageMedium"].as_str().and_then(web_url).map(|u| crate::poster(&u)),
                 source: "goabase".into(),
+                cancelled: false,
                 // Empty on a failed detail call, so the next scan retries it.
                 modified: if detail.is_ok() { modified } else { String::new() },
                 venue: clip(&venue, 200),
@@ -818,6 +824,7 @@ fn tm_event(e: &Value) -> Option<Event> {
         url: web_url(&s(&e["url"])).unwrap_or_default(),
         image,
         source: "ticketmaster".into(),
+        cancelled: false,
         modified: String::new(),
         venue: join_nonempty(&[s(&venue["name"]), s(&venue["address"]["line1"])]),
         lat: num(&venue["location"]["latitude"]),
@@ -909,6 +916,7 @@ fn skiddle_event(e: &Value, festival: bool) -> Option<Event> {
         lineup: clip(&lineup, 900),
         info: clip(&info, 1500),
         fee: clip(&s(&e["entryprice"]), 120),
+        cancelled: false,
         start,
     })
 }
@@ -1104,6 +1112,7 @@ mod tests {
             lineup: String::new(),
             info: String::new(),
             fee: String::new(),
+            cancelled: false,
         };
         let mut oc = ev("onlyclubbing", "a", "GOA EXPERIENCE 41 — BACK TO THE ROOTS!", "Beograd", "2026-12-05");
         oc.fee = "2000 RSD".into();

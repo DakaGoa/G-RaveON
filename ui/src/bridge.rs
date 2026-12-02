@@ -372,6 +372,12 @@ pub async fn http(method: &str, url: &str, headers: &[(&str, String)], body: Opt
     Ok((resp.status(), text))
 }
 
+/// A JSON POST to an outside service; Err only when the network itself failed.
+pub async fn post_json(url: &str, body: &str) -> Result<(u16, String), String> {
+    let headers = [("Content-Type", "application/json".to_string())];
+    http("POST", url, &headers, Some(&JsValue::from_str(body))).await
+}
+
 fn call_method(target: &JsValue, name: &str, args: &[&JsValue]) -> Option<JsValue> {
     let f = js_sys::Reflect::get(target, &name.into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
     let args: js_sys::Array = args.iter().copied().collect();

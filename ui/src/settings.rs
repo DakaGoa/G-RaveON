@@ -207,6 +207,9 @@ pub fn AboutDialog() -> impl IntoView {
 pub fn InboxDialog() -> impl IntoView {
     let ctx = ctx();
     let rows = RwSignal::new(None::<Vec<cloud::Message>>);
+    let mail = RwSignal::new(None::<cloud::MailSetup>);
+    // Opened again from the Inbox, with the saved ids filled in, to correct a wrong or rotated one.
+    let mail_edit = RwSignal::new(false);
     let reload = move || {
         spawn_local(async move {
             let list = cloud::admin_messages(ctx).await;
@@ -215,33 +218,148 @@ pub fn InboxDialog() -> impl IntoView {
         })
     };
     reload();
+    spawn_local(async move { mail.set(Some(cloud::mail_setup().await)) });
     view! {
         <DialogShell title="Inbox">
-            <p class="hint">"Messages from the Contact form. Reply straight to the sender's email address."</p>
-            {move || match rows.get() {
-                None => view! { <p class="hint">"Loading…"</p> }.into_any(),
-                Some(list) if list.is_empty() => view! { <p class="empty">"No messages yet."</p> }.into_any(),
-                Some(list) => {
+            <p class="hint">"Messages from the Contact form. Answer them here: the reply goes to the sender's email address from your own mailbox."</p>
+            {move || {
+                let m = mail.get()?;
+                if !m.ready() || mail_edit.get() {
+                    return None;
+                }
+                Some(
+                    view! {
+                        <div class="actions">
+                            <button class="ghost" on:click=move |_| mail_edit.set(true)>"Mail setup"</button>
+                        </div>
+                    }
+                    .into_any(),
+                )
+            }}
+            {move || {
+                let m = mail.get()?;
+                let list = rows.get()?;
+                Some(if mail_edit.get() {
+                    view! {
+                        <MailSetupForm
+                            setup=m.clone()
+                            on_cancel=Callback::new(move |_| mail_edit.set(false))
+                            on_saved=Callback::new(move |m: cloud::MailSetup| {
+                                mail.set(Some(m));
+                                mail_edit.set(false);
+                            })
+                        />
+                    }
+                    .into_any()
+                } else if !m.ready() {
+                    view! { <MailSetupForm setup=m.clone() on_saved=Callback::new(move |m: cloud::MailSetup| mail.set(Some(m))) /> }
+                        .into_any()
+                } else if list.is_empty() {
+                    view! { <p class="empty">"No messages yet."</p> }.into_any()
+                } else {
                     view! {
                         <ul class="inbox-list">
                             {list
                                 .into_iter()
-                                .map(|m| view! { <MessageItem m=m on_change=Callback::new(move |_| reload()) /> })
+                                .map(|msg| view! { <MessageItem m=msg setup=m.clone() on_change=Callback::new(move |_| reload()) /> })
                                 .collect_view()}
                         </ul>
                     }
-                        .into_any()
-                }
+                    .into_any()
+                })
             }}
         </DialogShell>
     }
 }
 
+/// Admin only: the one-time EmailJS setup, so answers are sent from the admin's own mailbox.
+/// Reopened from the Inbox with the saved ids filled in, so a wrong or rotated one can be corrected.
 #[component]
-fn MessageItem(m: cloud::Message, on_change: Callback<()>) -> impl IntoView {
+fn MailSetupForm(
+    setup: cloud::MailSetup,
+    #[prop(optional)] on_cancel: Option<Callback<()>>,
+    on_saved: Callback<cloud::MailSetup>,
+) -> impl IntoView {
+    let ctx = ctx();
+    let service = RwSignal::new(setup.service_id.clone());
+    let template = RwSignal::new(setup.template_id.clone());
+    let key = RwSignal::new(setup.public_key.clone());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let save = move |_| {
+        let m = cloud::MailSetup {
+            service_id: service.get_untracked(),
+            template_id: template.get_untracked(),
+            public_key: key.get_untracked(),
+        };
+        if !m.ready() {
+            error.set(Some("Fill in all three ids from EmailJS.".into()));
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match cloud::save_mail_setup(ctx, &m).await {
+                Ok(()) => {
+                    ctx.toast.set(Some("Email replies are set up.".into()));
+                    on_saved.run(m);
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <section class="inbox-setup">
+            <p class="hint">
+                "One-time setup, so answers send from your own mailbox: at EmailJS connect your Gmail to an email service, then set its template to use {{to_email}}, {{subject}} and {{message}}."
+            </p>
+            <p class="hint">
+                "Then paste here the three ids EmailJS shows for it: the service id, the template id and the public key. In Account → Security, also allow this site's address as an origin."
+            </p>
+            <p class="hint">
+                "Saving replaces them, so a wrong id or a rotated key can simply be corrected here."
+            </p>
+            <a class="link" href="https://dashboard.emailjs.com" target="_blank" rel="noopener">"Open EmailJS"</a>
+            <div class="form grid-form">
+                <label class="field">
+                    <span>"Service id"</span>
+                    <input type="text" autocomplete="off" prop:value=move || service.get() on:input=move |ev| service.set(event_target_value(&ev)) />
+                </label>
+                <label class="field">
+                    <span>"Template id"</span>
+                    <input type="text" autocomplete="off" prop:value=move || template.get() on:input=move |ev| template.set(event_target_value(&ev)) />
+                </label>
+                <label class="field">
+                    <span>"Public key"</span>
+                    <input type="text" autocomplete="off" prop:value=move || key.get() on:input=move |ev| key.set(event_target_value(&ev)) />
+                </label>
+            </div>
+            {move || error.get().map(|e| view! { <p class="form-msg" role="alert">{e}</p> })}
+            <div class="actions">
+                <button class="button" disabled=move || busy.get() on:click=save>
+                    {move || if busy.get() { "Saving…" } else { "Save setup" }}
+                </button>
+                {on_cancel.map(|cancel| {
+                    view! { <button class="ghost" on:click=move |_| cancel.run(())>"Cancel"</button> }
+                })}
+            </div>
+        </section>
+    }
+}
+
+#[component]
+fn MessageItem(m: cloud::Message, setup: cloud::MailSetup, on_change: Callback<()>) -> impl IntoView {
     let ctx = ctx();
     let (id, handled) = (m.id, m.handled);
-    let mailto = format!("mailto:{}?subject={}", m.email, bridge::encode("Re: your message to G-RaveON"));
+    let email = m.email.clone();
+    let answered = !m.reply.trim().is_empty();
+    let sent_reply = m.reply.clone();
+    let answering = RwSignal::new(false);
+    let draft = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let mailto = format!("mailto:{}?subject={}", email, bridge::encode("Re: your message to G-RaveON"));
     let mark = move |done: bool| {
         spawn_local(async move {
             match cloud::set_message_handled(ctx, id, done).await {
@@ -250,6 +368,44 @@ fn MessageItem(m: cloud::Message, on_change: Callback<()>) -> impl IntoView {
             }
         });
     };
+    let open = move |_| {
+        answering.set(true);
+        error.set(None);
+    };
+    let close = move |_| {
+        answering.set(false);
+        error.set(None);
+    };
+    let send = Callback::new({
+        let email = email.clone();
+        move |_: ()| {
+            let text = draft.get_untracked();
+            if text.trim().is_empty() {
+                error.set(Some("Write your answer first.".into()));
+                return;
+            }
+            busy.set(true);
+            error.set(None);
+            let email = email.clone();
+            let setup = setup.clone();
+            spawn_local(async move {
+                let subject = "Re: your message to G-RaveON";
+                match cloud::email_reply(&setup, &email, subject, text.trim()).await {
+                    Ok(()) => match cloud::reply_message(ctx, id, text.trim()).await {
+                        Ok(()) => {
+                            ctx.toast.set(Some(format!("Answer sent to {email}.")));
+                            draft.set(String::new());
+                            answering.set(false);
+                            on_change.run(());
+                        }
+                        Err(e) => error.set(Some(e.to_string())),
+                    },
+                    Err(e) => error.set(Some(e.to_string())),
+                }
+                busy.set(false);
+            });
+        }
+    });
     view! {
         <li class="inbox-item" class:new=!handled>
             <div class="inbox-head">
@@ -257,14 +413,47 @@ fn MessageItem(m: cloud::Message, on_change: Callback<()>) -> impl IntoView {
                 <span class="place">{m.created_at.get(..16).unwrap_or_default().replace('T', " ")}</span>
             </div>
             <p class="pre">{m.body.clone()}</p>
-            <div class="actions">
-                <a class="ghost" href=mailto>"Reply by email"</a>
-                {if handled {
-                    view! { <button class="ghost" on:click=move |_| mark(false)>"Mark as new"</button> }.into_any()
-                } else {
-                    view! { <button class="ghost" on:click=move |_| mark(true)>"Mark handled"</button> }.into_any()
-                }}
-            </div>
+            {answered.then(|| {
+                let sent = sent_reply.clone();
+                view! {
+                    <div class="inbox-answer">
+                        <span class="hint">"You answered"</span>
+                        <p class="pre">{sent}</p>
+                    </div>
+                }
+            })}
+            {move || error.get().map(|e| view! { <p class="form-msg" role="alert">{e}</p> })}
+            <Show
+                when=move || answering.get()
+                fallback=move || {
+                    view! {
+                        <div class="actions">
+                            <button class="ghost" on:click=open>{if answered { "Answer again" } else { "Answer" }}</button>
+                            {if handled {
+                                view! { <button class="ghost" on:click=move |_| mark(false)>"Mark as new"</button> }.into_any()
+                            } else {
+                                view! { <button class="ghost" on:click=move |_| mark(true)>"Mark handled"</button> }.into_any()
+                            }}
+                        </div>
+                    }
+                }
+            >
+                <div class="inbox-compose">
+                    <textarea
+                        rows="4"
+                        maxlength="4000"
+                        placeholder="Write your answer…"
+                        prop:value=move || draft.get()
+                        on:input=move |ev| draft.set(event_target_value(&ev))
+                    ></textarea>
+                    <div class="actions">
+                        <button class="button" disabled=move || busy.get() on:click=move |_| send.run(())>
+                            {move || if busy.get() { "Sending…" } else { "Send answer" }}
+                        </button>
+                        <button class="ghost" on:click=close>"Cancel"</button>
+                    </div>
+                </div>
+            </Show>
         </li>
     }
 }

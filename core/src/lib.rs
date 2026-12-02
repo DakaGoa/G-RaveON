@@ -46,10 +46,35 @@ pub struct Event {
     /// Entry fee / price range as text.
     #[serde(default)]
     pub fee: String,
+    /// The source listed it before and dropped it since (or the organiser cancelled it): hidden from
+    /// the lists, and the page says so, because people plan travel around it.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// Bump when `Event` gains fields, so scanners refetch details instead of reusing old events.
-pub const FEED_VERSION: u32 = 2;
+pub const FEED_VERSION: u32 = 3;
+
+/// A source that listed an event before and dropped it now has cancelled it: keep it, marked
+/// cancelled, so the site never promises a night that no longer happens. Only sources that answered
+/// this scan count: one that returned nothing may just be unreachable from this machine.
+pub fn carry_cancelled(previous: &[Event], fresh: &mut Vec<Event>, today: &str) {
+    let seen: std::collections::HashSet<String> = fresh.iter().map(|e| e.source.clone()).collect();
+    for old in previous {
+        // Organisers' own submissions reach the site through the backend, not this scan.
+        if old.source.is_empty() || old.source == "community" || !seen.contains(old.source.as_str()) {
+            continue;
+        }
+        let last = old.end.as_deref().unwrap_or(&old.start).get(..10).unwrap_or("");
+        if old.cancelled || last < today || fresh.iter().any(|e| e.id == old.id) {
+            continue;
+        }
+        let mut gone = old.clone();
+        gone.cancelled = true;
+        fresh.push(gone);
+    }
+    fresh.sort_by(|a, b| a.start.cmp(&b.start));
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Feed {
@@ -258,6 +283,7 @@ pub fn community_event(r: &serde_json::Value) -> Option<Event> {
         lineup: clip(&s("lineup"), 900),
         info: clip(&s("info"), 1500),
         fee: clip(&s("fee"), 120),
+        cancelled: false,
     })
 }
 
@@ -308,6 +334,44 @@ mod tests {
     fn ignores_partial_words_and_other_styles() {
         assert!(classify("Dr.Psylocibine presents Trap House").is_empty());
         assert!(classify("Drum & Bass, Dubstep").is_empty());
+    }
+
+    #[test]
+    fn cancels_only_events_a_working_source_dropped() {
+        let ev = |source: &str, id: &str, day: &str| Event {
+            id: format!("{source}:{id}"),
+            title: "Night".into(),
+            kind: Kind::Party,
+            start: format!("{day}T23:00"),
+            end: None,
+            start_utc: format!("{day}T21:00:00Z"),
+            country: "Serbia".into(),
+            country_code: "RS".into(),
+            city: "Beograd".into(),
+            genres: vec!["Techno".into()],
+            url: String::new(),
+            image: None,
+            source: source.into(),
+            modified: String::new(),
+            venue: String::new(),
+            lat: None,
+            lon: None,
+            lineup: String::new(),
+            info: String::new(),
+            fee: String::new(),
+            cancelled: false,
+        };
+        let previous = vec![ev("urbanbug", "a", "2026-12-05"), ev("goabase", "b", "2026-12-05")];
+        // urbanbug answered this scan, goabase did not (so its events only kept, never cancelled).
+        let mut fresh = vec![ev("urbanbug", "c", "2026-12-06")];
+        carry_cancelled(&previous, &mut fresh, "2026-12-02");
+        assert_eq!(fresh.len(), 2);
+        assert!(fresh.iter().any(|e| e.id == "urbanbug:a" && e.cancelled));
+        assert!(fresh.iter().all(|e| e.id != "goabase:b"));
+        // A night that has already passed is not carried forward.
+        let mut later = vec![ev("urbanbug", "c", "2026-12-06")];
+        carry_cancelled(&previous, &mut later, "2026-12-10");
+        assert_eq!(later.len(), 1);
     }
 
     #[test]

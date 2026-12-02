@@ -219,7 +219,9 @@ fn SignedIn() -> impl IntoView {
         </Show>
         <Show when=move || !mine.with(Vec::is_empty)>
             <h3>"Your submitted events"</h3>
-            <p class="hint">"You can correct the details of anything you sent. Changes show for everyone right away."</p>
+            <p class="hint">
+                "You can correct the details of anything you sent. An edit goes back to my review before it shows for everyone again."
+            </p>
             <ul class="plain-list">
                 {move || {
                     mine.get()
@@ -627,6 +629,16 @@ fn MySubmissionRow(sub: cloud::MySubmission, on_change: Callback<()>) -> impl In
     let message = RwSignal::new(None::<String>);
     let f = Fields::from_row(&sub.data);
     let close = move |_| editing.set(false);
+    // An approved event steps back into the review queue, so the form says so before saving.
+    let was_approved = sub.status == "approved";
+    let was_saved_pending = sub.status == "pending";
+    let notice = if was_approved {
+        "If you change anything, saving takes this event off the site until I approve it. Saving with no changes leaves it live."
+    } else if was_saved_pending {
+        "If you change anything, saving keeps it in review until I approve it. With no changes nothing moves."
+    } else {
+        "Saving your changes sends it back to my review; with no changes it waits as it is."
+    };
     let save = Callback::new({
         let data = sub.data.clone();
         let id = sub.id;
@@ -642,12 +654,31 @@ fn MySubmissionRow(sub: cloud::MySubmission, on_change: Callback<()>) -> impl In
             message.set(None);
             spawn_local(async move {
                 match cloud::update_my_submission(ctx, id, changes).await {
-                    Ok(()) => {
-                        ctx.toast.set(Some("Your changes are saved. They show for everyone right away.".into()));
+                    Ok(true) => {
+                        ctx.toast.set(Some(
+                            if was_approved {
+                                "Saved. The event is back in review, so it's off the site until I approve it."
+                            } else if was_saved_pending {
+                                "Saved. It stays in review; your changes show once I approve them."
+                            } else {
+                                "Saved. It's waiting for my review again."
+                            }
+                            .into(),
+                        ));
                         ctx.refresh.update(|n| *n += 1);
                         editing.set(false);
                         on_change.run(());
                     }
+                    Ok(false) => ctx.toast.set(Some(
+                        if was_approved {
+                            "Nothing changed, so the event stays live as it is."
+                        } else if was_saved_pending {
+                            "Nothing changed, so it stays in review."
+                        } else {
+                            "Nothing changed, so it stays as it is."
+                        }
+                        .into(),
+                    )),
                     Err(e) => message.set(Some(e.to_string())),
                 }
                 busy.set(false);
@@ -664,6 +695,7 @@ fn MySubmissionRow(sub: cloud::MySubmission, on_change: Callback<()>) -> impl In
             <Show when=move || editing.get() fallback=move || view! {
                 <button class="ghost" on:click=move |_| editing.set(true)>"Edit my event"</button>
             }>
+                <p class="hint wide">{notice}</p>
                 <div class="form grid-form">
                     <FieldsForm f=f />
                 </div>

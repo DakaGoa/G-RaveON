@@ -376,7 +376,10 @@ fn App() -> impl IntoView {
 
     let today = bridge::today();
     let count = move |k: Kind| {
-        feed.with(|f| f.as_ref().map_or(0, |f| f.events.iter().filter(|e| e.kind == k && !ended(e, &today)).count()))
+        feed.with(|f| {
+            f.as_ref()
+                .map_or(0, |f| f.events.iter().filter(|e| e.kind == k && !e.cancelled && !ended(e, &today)).count())
+        })
     };
     let parties = Signal::derive({
         let count = count.clone();
@@ -610,8 +613,28 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
         })
     };
     let account_label = move || ctx.session.with(|s| if s.is_some() { "Account" } else { "Sign in" });
+    // A full-page start-up banner also shows its event's picture behind the hero: just the picture,
+    // no extra text, faded away from the logo. `None` hides it.
+    let hero_pic = Memo::new(move |_| {
+        let b = ctx.banner.get()?;
+        if !b.active {
+            return None;
+        }
+        let find = |list: &[Event]| {
+            list.iter()
+                .find(|e| e.id == b.event_id)
+                .and_then(|e| e.image.clone())
+        };
+        let pic = feed
+            .with(|f| f.as_ref().and_then(|f| find(&f.events)))
+            .or_else(|| ctx.extra.with(|x| find(x)))
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| b.image.clone());
+        (!pic.trim().is_empty()).then_some(pic)
+    });
     view! {
         <header class="hero">
+            {move || hero_pic.get().map(|src| view! { <img class="hero-pic" src=src alt="" aria-hidden="true" /> })}
             <canvas node_ref=canvas aria-hidden="true"></canvas>
             // A heartbeat runs through the middle of the hero: a faint trace, a soft glow and a
             // bright sweep travelling along it, so the header looks alive without moving text.
@@ -740,7 +763,13 @@ fn Browse(kind: Kind) -> impl IntoView {
     let of_kind = Memo::new(move |_| {
         feed.with(|f| {
             f.as_ref()
-                .map(|f| f.events.iter().filter(|e| e.kind == kind && !ended(e, &today)).cloned().collect::<Vec<_>>())
+                .map(|f| {
+                    f.events
+                        .iter()
+                        .filter(|e| e.kind == kind && !e.cancelled && !ended(e, &today))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         })
     });
