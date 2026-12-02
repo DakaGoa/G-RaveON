@@ -1,6 +1,6 @@
 //! The in-app event page: flyer, details, line-up (tap to follow), weather, map, share and calendar export.
-use crate::{alerts, bridge, cloud, ctx, day, ExtLink, SaveButton, SOURCES};
-use crate::{family_of, fam_of, fmt_day, when_full};
+use crate::{alerts, bridge, cloud, ctx, day, pages, ExtLink, SaveButton, SOURCES};
+use crate::{family_of, fam_of, fmt_day, when, when_full};
 use leptos::{html, prelude::*, task::spawn_local};
 use rave_core::{poster_full, Event};
 
@@ -31,10 +31,12 @@ pub fn google_calendar_url(e: &Event) -> Option<String> {
     ))
 }
 
-/// An .ics file (as a data: link) for one or many events; any calendar app imports it.
-pub fn ics_href(events: &[Event]) -> String {
+/// The .ics text for one or many events, used both for downloads and for a subscribed calendar.
+pub fn ics_text(events: &[Event]) -> String {
     let esc = |s: &str| s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace('\n', "\\n");
-    let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//G-RaveON//EN\r\nCALSCALE:GREGORIAN\r\n");
+    let mut out = String::from(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//G-RaveON//EN\r\nCALSCALE:GREGORIAN\r\nX-WR-CALNAME:G-RaveON\r\n",
+    );
     let now = bridge::iso(bridge::now_ms()).replace(['-', ':'], "").split('.').next().unwrap_or_default().to_string() + "Z";
     for e in events {
         let Some((a, b)) = utc_range(e) else { continue };
@@ -48,7 +50,12 @@ pub fn ics_href(events: &[Event]) -> String {
         ));
     }
     out.push_str("END:VCALENDAR\r\n");
-    format!("data:text/calendar;charset=utf-8,{}", bridge::encode(&out))
+    out
+}
+
+/// An .ics file (as a data: link) for one or many events; any calendar app imports it.
+pub fn ics_href(events: &[Event]) -> String {
+    format!("data:text/calendar;charset=utf-8,{}", bridge::encode(&ics_text(events)))
 }
 
 /// Open-Meteo forecast for each event day within the next 15 days: (day, summary).
@@ -129,6 +136,32 @@ pub fn EventSheet(event: Event) -> impl IntoView {
     let gcal = google_calendar_url(&event);
     let ics = ics_href(std::slice::from_ref(&event));
     let ics_name = format!("{}.ics", event.title.chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>().trim().replace(' ', "-"));
+    // Related events: the most shared genres first, then the soonest, within the next two months.
+    let like = {
+        let e = event.clone();
+        Memo::new(move |_| {
+            let today = bridge::today();
+            let horizon = bridge::day_offset(60);
+            ctx.feed
+                .with(|f| {
+                    f.as_ref()
+                        .map(|f| {
+                            let mut list: Vec<(usize, Event)> = f
+                                .events
+                                .iter()
+                                .filter(|x| x.id != e.id && !crate::ended(x, &today) && day(&x.start) <= horizon.as_str())
+                                .filter_map(|x| {
+                                    let shared = x.genres.iter().filter(|g| e.genres.contains(g)).count();
+                                    (shared > 0).then(|| (shared, x.clone()))
+                                })
+                                .collect();
+                            list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.start.cmp(&b.1.start)));
+                            list.into_iter().take(4).map(|(_, x)| x).collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+        })
+    };
     let e = event.clone();
     view! {
         <div class="sheet-backdrop" on:click=move |_| bridge::close_event()>
@@ -154,7 +187,9 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                     <div class="sheet-info">
                         <h2 id="sheet-title">{e.title.clone()}</h2>
                         <p class="when">{when_full(&e)}</p>
-                        <p class="place">{place_text.clone()}</p>
+                        <p class="place">
+                            <a class="link" href=pages::venue_href(&e.venue, &e.city)>{place_text.clone()}</a>
+                        </p>
                         <ul class="tags" aria-label="Genres">
                             {e.genres
                                 .iter()
@@ -209,6 +244,29 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                         <p class="pre">{e.info.clone()}</p>
                     </section>
                 })}
+                <Show when=move || !like.with(Vec::is_empty)>
+                    <section class="more-like">
+                        <h3>"More like this"</h3>
+                        <ul class="hit-list">
+                            {move || {
+                                like.get()
+                                    .into_iter()
+                                    .map(|x| {
+                                        view! {
+                                            <li class=format!("hit f-{}", fam_of(&x))>
+                                                <a href=bridge::event_href(&x.id) on:click=|_| bridge::mark_opened()>
+                                                    <strong>{x.title.clone()}</strong>
+                                                    <span class="when">{when(&x)}</span>
+                                                    <span class="place">{crate::place(&x)}</span>
+                                                </a>
+                                            </li>
+                                        }
+                                    })
+                                    .collect_view()
+                            }}
+                        </ul>
+                    </section>
+                </Show>
                 <section class="map">
                     <h3>"Location"</h3>
                     <iframe src=embed title=format!("Map: {place_text}") referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
@@ -229,9 +287,16 @@ fn FollowChip(artist: String) -> impl IntoView {
         move |_| if on.get_untracked() { alerts::unfollow(ctx, &a) } else { alerts::follow(ctx, &a) }
     };
     view! {
-        <button class="chip f-techno artist" aria-pressed=move || on.get().to_string() on:click=toggle>
-            {move || if on.get() { "✓ " } else { "+ " }}
-            {artist.clone()}
-        </button>
+        <span class="artist-chip">
+            <a class="chip f-techno artist" href=pages::artist_href(&artist)>{artist.clone()}</a>
+            <button
+                class="chip follow"
+                aria-label=format!("Follow {artist}")
+                aria-pressed=move || on.get().to_string()
+                on:click=toggle
+            >
+                {move || if on.get() { "✓" } else { "+" }}
+            </button>
+        </span>
     }
 }

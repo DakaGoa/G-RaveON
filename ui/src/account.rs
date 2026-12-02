@@ -115,6 +115,9 @@ fn SignedIn() -> impl IntoView {
         }
         mine.set(cloud::my_submissions(ctx).await);
     });
+    let reload_mine = Callback::new(move |_: ()| {
+        spawn_local(async move { mine.set(cloud::my_submissions(ctx).await) });
+    });
     let save = move |_| {
         spawn_local(async move {
             match cloud::save_profile(ctx, &name.get_untracked(), public.get_untracked()).await {
@@ -122,6 +125,23 @@ fn SignedIn() -> impl IntoView {
                 Err(e) => ctx.toast.set(Some(e.to_string())),
             }
         })
+    };
+    let sub_link = RwSignal::new(None::<String>);
+    let sub_busy = RwSignal::new(false);
+    let publish = move |_| {
+        sub_busy.set(true);
+        let events: Vec<Event> = ctx.saved.get_untracked().into_iter().map(|s| s.event).collect();
+        spawn_local(async move {
+            let ics = crate::sheet::ics_text(&events);
+            match cloud::publish_calendar(ctx, &ics).await {
+                Ok(url) => {
+                    sub_link.set(Some(url));
+                    ctx.toast.set(Some("Calendar published. Subscribe from the link below.".into()));
+                }
+                Err(e) => ctx.toast.set(Some(e.to_string())),
+            }
+            sub_busy.set(false);
+        });
     };
     let link = format!("{}#calendar={}", bridge::site_url(), user_id);
     let share_link = {
@@ -171,12 +191,42 @@ fn SignedIn() -> impl IntoView {
                 </Show>
             </div>
         </div>
+        <Show when=move || public.get()>
+            <div class="form">
+                <h3>"Subscribe in your calendar app"</h3>
+                <p class="hint">
+                    "Publish the events in your calendar as a file, then subscribe to the link in Google Calendar, Apple Calendar or Outlook. Press the button again after you add or remove events."
+                </p>
+                <div class="actions">
+                    <button class="ghost" disabled=move || sub_busy.get() on:click=publish>
+                        {move || if sub_busy.get() { "Publishing…" } else { "Publish / update my calendar" }}
+                    </button>
+                </div>
+                {move || {
+                    sub_link
+                        .get()
+                        .map(|u| {
+                            let webcal = u.replacen("https://", "webcal://", 1);
+                            view! {
+                                <p class="place">
+                                    <a class="link" href=webcal>"Subscribe (webcal)"</a>
+                                    <code class="sub-link">{u.clone()}</code>
+                                </p>
+                            }
+                        })
+                }}
+            </div>
+        </Show>
         <Show when=move || !mine.with(Vec::is_empty)>
             <h3>"Your submitted events"</h3>
+            <p class="hint">"You can correct the details of anything you sent. Changes show for everyone right away."</p>
             <ul class="plain-list">
-                {move || mine.get().into_iter().map(|s| view! {
-                    <li><strong>{s.title}</strong> " " <span class=format!("status {}", s.status)>{s.status.clone()}</span> <span class="place">{s.start_at.replace('T', " ")}</span></li>
-                }).collect_view()}
+                {move || {
+                    mine.get()
+                        .into_iter()
+                        .map(|s| view! { <MySubmissionRow sub=s on_change=reload_mine /> })
+                        .collect_view()
+                }}
             </ul>
         </Show>
         <div class="actions">
@@ -565,6 +615,65 @@ fn SubmitForm() -> impl IntoView {
                 </div>
             </form>
         </Show>
+    }
+}
+
+/// One event an organiser submitted: they can correct it themselves, before or after it goes live.
+#[component]
+fn MySubmissionRow(sub: cloud::MySubmission, on_change: Callback<()>) -> impl IntoView {
+    let ctx = ctx();
+    let editing = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let message = RwSignal::new(None::<String>);
+    let f = Fields::from_row(&sub.data);
+    let close = move |_| editing.set(false);
+    let save = Callback::new({
+        let data = sub.data.clone();
+        let id = sub.id;
+        move |_: ()| {
+            let changes = match f.submission_changes(&data) {
+                Ok(c) => c,
+                Err(p) => {
+                    message.set(Some(p.into()));
+                    return;
+                }
+            };
+            busy.set(true);
+            message.set(None);
+            spawn_local(async move {
+                match cloud::update_my_submission(ctx, id, changes).await {
+                    Ok(()) => {
+                        ctx.toast.set(Some("Your changes are saved. They show for everyone right away.".into()));
+                        ctx.refresh.update(|n| *n += 1);
+                        editing.set(false);
+                        on_change.run(());
+                    }
+                    Err(e) => message.set(Some(e.to_string())),
+                }
+                busy.set(false);
+            });
+        }
+    });
+    view! {
+        <li class="admin-item">
+            <div class="admin-item-head">
+                <strong>{sub.title.clone()}</strong>
+                <span class=format!("status {}", sub.status)>{sub.status.clone()}</span>
+                <span class="place">{sub.start_at.replace('T', " ")}</span>
+            </div>
+            <Show when=move || editing.get() fallback=move || view! {
+                <button class="ghost" on:click=move |_| editing.set(true)>"Edit my event"</button>
+            }>
+                <div class="form grid-form">
+                    <FieldsForm f=f />
+                </div>
+                {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
+                <div class="actions">
+                    <button class="button" disabled=move || busy.get() on:click=move |_| save.run(())>"Save changes"</button>
+                    <button class="ghost" on:click=close>"Cancel"</button>
+                </div>
+            </Show>
+        </li>
     }
 }
 

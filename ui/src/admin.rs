@@ -409,19 +409,41 @@ fn PromotedEvents() -> impl IntoView {
             }
         });
     });
-    let clear = Callback::new(move |id: String| {
+    // Each spot is cleared on its own: an event that is both highlighted and glowing keeps the
+    // other spot when one of the two is cleared.
+    let clear_spot = Callback::new(move |(id, featured, glow): (String, bool, bool)| {
         spawn_local(async move {
-            match cloud::admin_set_promotion(ctx, &id, false, false, None).await {
+            let p = ctx.promos.get_untracked().get(&id).cloned().unwrap_or_default();
+            let ends = if p.until.is_empty() { None } else { Some(p.until.as_str()) };
+            let clip = if p.youtube.is_empty() { None } else { Some(p.youtube.as_str()) };
+            match cloud::admin_set_promotion(ctx, &id, featured, glow, ends, clip).await {
                 Ok(()) => {
                     ctx.promos.set(cloud::promotions().await);
-                    ctx.toast.set(Some("Spot cleared: the event is back to normal.".into()));
+                    ctx.toast.set(Some(
+                        if featured {
+                            "Glow stopped: the event stays highlighted."
+                        } else if glow {
+                            "Highlight cleared: the card keeps glowing."
+                        } else {
+                            "Spot cleared: the event is back to normal."
+                        }
+                        .into(),
+                    ));
                 }
                 Err(e) => ctx.toast.set(Some(e.to_string())),
             }
         });
     });
+    // The two promotion spots are listed separately, since they can sit on different events.
+    let highlighted = Memo::new(move |_| {
+        promoted.get().into_iter().filter(|r| r.2.featured).collect::<Vec<_>>()
+    });
+    let glowing = Memo::new(move |_| promoted.get().into_iter().filter(|r| r.2.glow).collect::<Vec<_>>());
     view! {
         <h3>"Promoted events"</h3>
+        <p class="hint">
+            "The paid spots can all run at once on different events: one full-page start-up banner, and any number of highlighted or glowing cards. Clearing one leaves the others live."
+        </p>
         <Show
             when=move || {
                 ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active))
@@ -430,6 +452,7 @@ fn PromotedEvents() -> impl IntoView {
             fallback=|| view! { <p class="empty">"No paid spots are live right now."</p> }
         >
             <Show when=move || ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active))>
+                <h4>"Full-page start-up banner (one event)"</h4>
                 {move || {
                     ctx.banner
                         .get()
@@ -458,69 +481,181 @@ fn PromotedEvents() -> impl IntoView {
                         })
                 }}
             </Show>
-            <ul class="admin-list">
-                <For
-                    each=move || promoted.get()
-                    key=|(id, _, p): &(String, Option<Event>, cloud::Promotion)| format!("{id}:{}{}", p.featured, p.glow)
-                    let:row
-                >
-                    {
-                        let (id, event, promo) = row;
-                        let today = bridge::today();
-                        let ends = if promo.until.is_empty() {
-                            "No end date".to_string()
-                        } else if promo.active(&today) {
-                            format!("Until {}", promo.until)
-                        } else {
-                            format!("Ended {}", promo.until)
-                        };
-                        let class = event
-                            .as_ref()
-                            .map(|e| format!("admin-item hit f-{}", crate::fam_of(e)))
-                            .unwrap_or_else(|| "admin-item".to_string());
-                        view! {
-                            <li class=class>
-                                <div class="admin-item-head">
-                                    {match event {
-                                        Some(e) => {
-                                            view! {
-                                                <strong>{e.title.clone()}</strong>
-                                                <span class="when">{when(&e)}</span>
-                                                <span class="place">{place(&e)}</span>
-                                                <span class="place">{ends.clone()}</span>
-                                            }
-                                                .into_any()
-                                        }
-                                        None => {
-                                            view! {
-                                                <strong><code>{id.clone()}</code></strong>
-                                                <span class="place">"Not in the feed (hidden, or no longer listed)"</span>
-                                                <span class="place">{ends.clone()}</span>
-                                            }
-                                                .into_any()
-                                        }
-                                    }}
-                                    {promo.featured.then(|| view! { <span class="status approved">"Highlighted"</span> })}
-                                    {promo.glow.then(|| view! { <span class="status pending">"Glowing"</span> })}
-                                </div>
-                                <div class="actions">
-                                    <button class="ghost" on:click=move |_| clear.run(id.clone())>"Clear spotlight"</button>
-                                </div>
-                            </li>
+            <Show when=move || !highlighted.with(Vec::is_empty)>
+                <h4>"Highlighted cards (any number)"</h4>
+                <ul class="admin-list">
+                    <For
+                        each=move || highlighted.get()
+                        key=|(id, _, p): &(String, Option<Event>, cloud::Promotion)| format!("hl:{id}:{}", p.until)
+                        let:row
+                    >
+                        {
+                            let (id, event, promo) = row;
+                            let class = spot_class(&event);
+                            let keep_glow = promo.glow;
+                            let clear_id = id.clone();
+                            let on_clear = Callback::new(move |_| {
+                                clear_spot.run((clear_id.clone(), false, keep_glow))
+                            });
+                            view! {
+                                <SpotRow
+                                    title=spot_title(&id, &event)
+                                    when=spot_when(&event)
+                                    place=spot_place(&event)
+                                    ends=ends_label(&promo)
+                                    badge="Highlighted"
+                                    badge_class="approved"
+                                    action="Clear highlight"
+                                    class=class
+                                    on_clear=on_clear
+                                />
+                            }
                         }
-                    }
-                </For>
-            </ul>
+                    </For>
+                </ul>
+            </Show>
+            <Show when=move || !glowing.with(Vec::is_empty)>
+                <h4>"Glowing cards (any number)"</h4>
+                <ul class="admin-list">
+                    <For
+                        each=move || glowing.get()
+                        key=|(id, _, p): &(String, Option<Event>, cloud::Promotion)| format!("glow:{id}:{}", p.until)
+                        let:row
+                    >
+                        {
+                            let (id, event, promo) = row;
+                            let class = spot_class(&event);
+                            let keep_featured = promo.featured;
+                            let clear_id = id.clone();
+                            let on_clear = Callback::new(move |_| {
+                                clear_spot.run((clear_id.clone(), keep_featured, false))
+                            });
+                            view! {
+                                <SpotRow
+                                    title=spot_title(&id, &event)
+                                    when=spot_when(&event)
+                                    place=spot_place(&event)
+                                    ends=ends_label(&promo)
+                                    badge="Glowing"
+                                    badge_class="pending"
+                                    action="Stop glow"
+                                    class=class
+                                    on_clear=on_clear
+                                />
+                            }
+                        }
+                    </For>
+                </ul>
+            </Show>
         </Show>
+    }
+}
+
+/// "Until 2026-12-09" / "Ended …" / "No end date" for a paid spot.
+fn ends_label(promo: &cloud::Promotion) -> String {
+    if promo.until.is_empty() {
+        "No end date".to_string()
+    } else if promo.active(&bridge::today()) {
+        format!("Until {}", promo.until)
+    } else {
+        format!("Ended {}", promo.until)
+    }
+}
+
+fn spot_title(id: &str, event: &Option<Event>) -> String {
+    event.as_ref().map(|e| e.title.clone()).unwrap_or_else(|| id.to_string())
+}
+
+fn spot_when(event: &Option<Event>) -> String {
+    event.as_ref().map(when).unwrap_or_default()
+}
+
+fn spot_place(event: &Option<Event>) -> String {
+    event
+        .as_ref()
+        .map(place)
+        .unwrap_or_else(|| "Not in the feed (hidden, or no longer listed)".to_string())
+}
+
+fn spot_class(event: &Option<Event>) -> String {
+    event
+        .as_ref()
+        .map(|e| format!("admin-item hit f-{}", crate::fam_of(e)))
+        .unwrap_or_else(|| "admin-item".to_string())
+}
+
+/// One live paid spot, with a button that clears only that spot.
+#[component]
+fn SpotRow(
+    title: String,
+    when: String,
+    place: String,
+    ends: String,
+    badge: &'static str,
+    badge_class: &'static str,
+    action: &'static str,
+    class: String,
+    on_clear: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <li class=class>
+            <div class="admin-item-head">
+                <strong>{title}</strong>
+                {(!when.is_empty()).then(|| view! { <span class="when">{when}</span> })}
+                <span class="place">{place}</span>
+                <span class="place">{ends}</span>
+                <span class=format!("status {badge_class}")>{badge}</span>
+            </div>
+            <div class="actions">
+                <button class="ghost" on:click=move |_| on_clear.run(())>{action}</button>
+            </div>
+        </li>
     }
 }
 
 #[component]
 fn EventRow(event: Event, open: RwSignal<Option<String>>, on_change: Callback<()>) -> impl IntoView {
+    let ctx = ctx();
     let id = event.id.clone();
     let is_open = {
         let id = id.clone();
         Signal::derive(move || open.with(|o| o.as_deref() == Some(id.as_str())))
+    };
+    // Any number of events can glow at once (the banner and the highlighted card stay one each),
+    // so the switch sits right in the list instead of only inside each event's editor.
+    let id_for_glow = event.id.clone();
+    let id_for_glow_set = event.id.clone();
+    let glow_on = Signal::derive(move || ctx.promos.with(|m| m.get(&id_for_glow).is_some_and(|p| p.glow)));
+    let set_glow = move |change: web_sys::Event| {
+        let on = event_target_checked(&change);
+        let id = id_for_glow_set.clone();
+        let p = ctx.promos.get_untracked().get(&id).cloned().unwrap_or_default();
+        // A glow started from here runs 7 days (a date that already passed can't be reused).
+        let fresh = on && (p.until.is_empty() || !p.active(&bridge::today()));
+        let ends = if fresh {
+            Some(bridge::day_offset(7))
+        } else if p.until.is_empty() {
+            None
+        } else {
+            Some(p.until.clone())
+        };
+        let clip = if p.youtube.is_empty() { None } else { Some(p.youtube.clone()) };
+        spawn_local(async move {
+            match cloud::admin_set_promotion(ctx, &id, p.featured, on, ends.as_deref(), clip.as_deref()).await {
+                Ok(()) => {
+                    ctx.promos.set(cloud::promotions().await);
+                    ctx.toast.set(Some(
+                        if on {
+                            "The card glows now: any number of events can glow at once."
+                        } else {
+                            "Glow stopped."
+                        }
+                        .into(),
+                    ));
+                }
+                Err(e) => ctx.toast.set(Some(e.to_string())),
+            }
+        });
     };
     let ev = event.clone();
     view! {
@@ -530,6 +665,14 @@ fn EventRow(event: Event, open: RwSignal<Option<String>>, on_change: Callback<()
                 <span class="when">{when(&event)}</span>
                 <span class="place">{format!("{} ({})", place(&event), event.source)}</span>
             </div>
+            <label class="check glow-switch">
+                <input
+                    type="checkbox"
+                    prop:checked=move || glow_on.get()
+                    on:change=set_glow
+                />
+                "Glow (2 € per event, any number can glow)"
+            </label>
             <Show when=move || is_open.get() fallback=move || {
                 let id = id.clone();
                 view! { <button class="ghost" on:click=move |_| open.set(Some(id.clone()))>"Edit"</button> }
@@ -560,26 +703,69 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
     });
     let promo = Signal::derive(move || ctx.promos.with(|m| m.get(&id_for_promo).cloned().unwrap_or_default()));
     let until = RwSignal::new(promo.get_untracked().until.clone());
-    // The date is stored with the spot, so keep the field in step with what the database has
-    // (clearing a spot drops the row, and with it the date).
-    Effect::new(move |_| until.set(promo.get().until.clone()));
+    let video = RwSignal::new(promo.get_untracked().youtube.clone());
+    // The date and the video are stored with the spot, so keep the fields in step with what the
+    // database has (clearing a spot drops the row, and with it both fields).
+    Effect::new(move |_| {
+        let p = promo.get();
+        until.set(p.until.clone());
+        video.set(p.youtube.clone());
+    });
     let spot_on = Signal::derive(move || {
         let p = promo.get();
         p.featured || p.glow
     });
-    let set_promo = Callback::new(move |(featured, glow, ends): (bool, bool, String)| {
+    let self_id = event.id.clone();
+    let title_of = {
+        let feed = ctx.feed;
+        move |id: &str| {
+            feed.with(|f| {
+                f.as_ref()
+                    .and_then(|f| f.events.iter().find(|e| e.id == id))
+                    .map(|e| e.title.clone())
+                    .unwrap_or_else(|| id.to_string())
+            })
+        }
+    };
+    // What the other paid spots hold: the three can sit on different events at the same time.
+    let elsewhere = Memo::new(move |_| {
+        let today = bridge::today();
+        let mut parts = Vec::new();
+        let mut highlighted: Vec<String> = ctx.promos.with(|m| {
+            m.iter()
+                .filter(|(id, p)| id.as_str() != self_id.as_str() && p.featured && p.active(&today))
+                .map(|(id, _)| title_of(id))
+                .collect()
+        });
+        if !highlighted.is_empty() {
+            highlighted.sort();
+            parts.push(format!("highlighted: {}", highlighted.join(", ")));
+        }
+        let banner = ctx.banner.with(|b| {
+            b.clone()
+                .filter(|b| b.active && !b.event_id.is_empty() && b.event_id != self_id)
+                .map(|b| b.title)
+        });
+        if let Some(title) = banner {
+            parts.push(format!("full-page banner: {title}"));
+        }
+        parts
+    });
+    let set_promo = Callback::new(move |(featured, glow, ends, clip): (bool, bool, String, String)| {
         let id = id_for_set.clone();
         spawn_local(async move {
             let ends = ends.trim().to_string();
             let ends = if ends.is_empty() { None } else { Some(ends) };
-            match cloud::admin_set_promotion(ctx, &id, featured, glow, ends.as_deref()).await {
+            let clip = clip.trim().to_string();
+            let clip = if clip.is_empty() { None } else { Some(clip) };
+            match cloud::admin_set_promotion(ctx, &id, featured, glow, ends.as_deref(), clip.as_deref()).await {
                 Ok(()) => {
                     // The database also cleared any previous highlight, so reload every row rather
                     // than patching this one.
                     ctx.promos.set(cloud::promotions().await);
                     ctx.toast.set(Some(
                         if featured {
-                            "Highlighted: it's first in the list now."
+                            "Highlighted: it's at the top of the list now."
                         } else if glow {
                             "The card glows now."
                         } else {
@@ -603,12 +789,12 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                 event_id: ev.id.clone(),
             }
         } else {
-            let mut b = ctx.banner.get_untracked().unwrap_or_default();
-            b.active = false;
-            if b.event_id == ev.id {
-                b.event_id.clear();
+            let current = ctx.banner.get_untracked().unwrap_or_default();
+            // Only the event that holds the banner can end it; another event's box is just off.
+            if !current.active || current.event_id != ev.id {
+                return;
             }
-            b
+            cloud::Banner { active: false, event_id: String::new(), ..current }
         };
         spawn_local(async move {
             let preview = b.active;
@@ -672,10 +858,18 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                         prop:checked=move || promo.get().featured
                         on:change=move |ev| {
                             let on = event_target_checked(&ev);
-                            set_promo.run((on, promo.get_untracked().glow, until.get_untracked()));
+                            // A paid highlight runs for 7 days, so start the end date there.
+                            let ends = if on && until.get_untracked().is_empty() {
+                                let week = bridge::day_offset(7);
+                                until.set(week.clone());
+                                week
+                            } else {
+                                until.get_untracked()
+                            };
+                            set_promo.run((on, promo.get_untracked().glow, ends, video.get_untracked()));
                         }
                     />
-                    "Highlighted: first in the list, in a card twice the size"
+                    "Highlighted: first in the list, in a card twice the size (7 days)"
                 </label>
                 <label class="check">
                     <input
@@ -683,10 +877,10 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                         prop:checked=move || promo.get().glow
                         on:change=move |ev| {
                             let on = event_target_checked(&ev);
-                            set_promo.run((promo.get_untracked().featured, on, until.get_untracked()));
+                            set_promo.run((promo.get_untracked().featured, on, until.get_untracked(), video.get_untracked()));
                         }
                     />
-                    "Glowing card"
+                    "Glowing card (2 €)"
                 </label>
                 <label class="field">
                     <span>
@@ -707,14 +901,59 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                             until.set(day.clone());
                             let p = promo.get_untracked();
                             if p.featured || p.glow {
-                                set_promo.run((p.featured, p.glow, day));
+                                set_promo.run((p.featured, p.glow, day, video.get_untracked()));
                             }
                         }
                     />
                 </label>
-                <p class="hint">
-                    "These three apply immediately, without Save. Only one event is highlighted at a time. Without an end date a spot runs until you clear it."
+                <label class="field">
+                    <span>
+                        {move || {
+                            if promo.get().featured {
+                                "YouTube video (link or id, plays on the highlighted card)"
+                            } else {
+                                "YouTube video (switch Highlighted on first)"
+                            }
+                        }}
+                    </span>
+                    <input
+                        type="text"
+                        placeholder="https://www.youtube.com/watch?v=…"
+                        disabled=move || !promo.get().featured
+                        prop:value=move || video.get()
+                        on:change=move |ev| {
+                            let link = event_target_value(&ev);
+                            video.set(link.clone());
+                            let p = promo.get_untracked();
+                            if p.featured {
+                                set_promo.run((p.featured, p.glow, until.get_untracked(), link));
+                            }
+                        }
+                    />
+                </label>
+                {move || {
+                    let link = video.get();
+                    (promo.get().featured && !link.trim().is_empty())
+                        .then(|| {
+                            view! {
+                                <p class="hint wide">
+                                    {if crate::youtube_id(&link).is_some() {
+                                        "Video found: it plays under the flyer on the highlighted card."
+                                    } else {
+                                        "That link isn't a YouTube video I recognise: paste the full watch link or the 11-character id."
+                                    }}
+                                </p>
+                            }
+                        })
+                }}
+                <p class="hint wide">
+                    "These four apply immediately, without Save. A paid spot runs 7 days: switching Highlighted on fills in the end date 7 days ahead, which you can change or clear. Any number of events can be highlighted or glow at the same time, each with its own end date; only the full-page banner is one event."
                 </p>
+                <Show when=move || !elsewhere.with(Vec::is_empty)>
+                    <p class="hint wide">
+                        {move || format!("Live on other events right now — {}. This event can hold a spot alongside them.", elsewhere.get().join("; "))}
+                    </p>
+                </Show>
             </div>
         </div>
         {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}

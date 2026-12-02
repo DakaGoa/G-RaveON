@@ -478,7 +478,7 @@ pub fn HighlightDialog() -> impl IntoView {
             return;
         }
         let body = format!(
-            "Highlight request: {plan} ({price} €)\n\nEvent: {what}\n\nI'd like this to be the start of our conversation."
+            "Highlight request: {plan} ({price} €)\n\nEvent: {what}\n\nDuration: 7 days\n\nI'd like this to be the start of our conversation."
         );
         busy.set(true);
         error.set(None);
@@ -494,14 +494,14 @@ pub fn HighlightDialog() -> impl IntoView {
         });
     });
     let plans = [
-        ("Main full-page banner", 20u32, "The advertisement everyone sees, over the whole screen, when the site or app opens."),
-        ("Highlighted event", 5, "First in the event list, in a card twice the size of the others."),
-        ("Glowing event", 2, "Your card gets a pulsing glow so it stands out in the list."),
+        ("Main full-page banner", 20u32, "The advertisement everyone sees, over the whole screen, when the site or app opens, for 7 days. Only one banner runs at a time."),
+        ("Highlighted event", 5, "First in the event list, in a card twice the size of the others, for 7 days. Any number of events can be highlighted; you can add a YouTube video to each."),
+        ("Glowing event", 2, "Your card gets a pulsing glow so it stands out in the list, for 7 days. Any number of events can glow at once."),
     ];
     view! {
         <DialogShell title="Highlighted & ads">
             <p class="hint">
-                "Put your event in front of everyone. Pick a spot, tell me which event it is, and press Send: your message starts our conversation and I reply by email with the payment details. One-off price per event, live within 24 hours of payment."
+                "Put your event in front of everyone. Pick a spot, tell me which event it is, and press Send: your message starts our conversation and I reply by email with the payment details. One-off price per event: paying covers 7 days, and the spot goes live within 24 hours of payment."
             </p>
             <div class="form plans-form">
                 <label class="field">
@@ -553,7 +553,7 @@ pub fn HighlightDialog() -> impl IntoView {
                     .map(|plan| {
                         view! {
                             <p class="form-msg ok" role="status">
-                                {format!("{plan} requested. Check your email: I'll send the payment details, and the spot goes live within 24 hours of payment.")}
+                                {format!("{plan} requested. Check your email: I'll send the payment details, the spot then goes live within 24 hours of payment and runs for 7 days.")}
                             </p>
                         }
                     })

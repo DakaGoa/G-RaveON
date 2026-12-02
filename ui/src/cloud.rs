@@ -205,9 +205,12 @@ pub async fn public_calendar(user_id: &str) -> Option<(String, Vec<Event>)> {
 
 #[derive(Clone, PartialEq)]
 pub struct MySubmission {
+    pub id: i64,
     pub title: String,
     pub status: String,
     pub start_at: String,
+    /// All the fields the organiser can edit again (the database never sends their contact details back).
+    pub data: Value,
 }
 
 pub async fn submit(ctx: Ctx, row: Value) -> Result<(), ApiError> {
@@ -223,10 +226,15 @@ pub async fn my_submissions(ctx: Ctx) -> Vec<MySubmission> {
     v.as_array()
         .map(|rows| {
             rows.iter()
-                .map(|r| MySubmission {
-                    title: r["title"].as_str().unwrap_or_default().into(),
-                    status: r["status"].as_str().unwrap_or_default().into(),
-                    start_at: r["start_at"].as_str().unwrap_or_default().into(),
+                .map(|r| {
+                    let data = r["data"].clone();
+                    MySubmission {
+                        id: r["id"].as_i64().unwrap_or_default(),
+                        title: data["title"].as_str().unwrap_or_default().into(),
+                        status: r["status"].as_str().unwrap_or_default().into(),
+                        start_at: data["start_at"].as_str().unwrap_or_default().into(),
+                        data,
+                    }
                 })
                 .collect()
         })
@@ -301,6 +309,45 @@ pub async fn admin_rows(ctx: Ctx, statuses: &[&str]) -> Vec<Value> {
 
 pub async fn update_submission(ctx: Ctx, id: i64, fields: Value) -> Result<(), ApiError> {
     admin_call(ctx, "admin_update_submission", json!({ "sub_id": id, "fields": fields })).await.map(|_| ())
+}
+
+/// An organiser correcting their own submission: the database only allows the account that sent it.
+pub async fn update_my_submission(ctx: Ctx, id: i64, fields: Value) -> Result<(), ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Please sign in first.".into() })?;
+    call(
+        "POST",
+        "/rest/v1/rpc/my_update_submission",
+        Some(json!({ "sub_id": id, "fields": fields })),
+        Some(&s.access_token),
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Uploads the signed-in user's calendar (.ics text) to the public `calendars` bucket and returns the
+/// link a calendar app can subscribe to. Only used for calendars the user made public.
+pub async fn publish_calendar(ctx: Ctx, ics: &str) -> Result<String, ApiError> {
+    let s = fresh(ctx).await.ok_or(ApiError { status: 401, message: "Sign in to publish your calendar.".into() })?;
+    let path = format!("{}/g-raveon.ics", s.user_id);
+    let headers = [
+        ("apikey", SUPABASE_KEY.to_string()),
+        ("Authorization", format!("Bearer {}", s.access_token)),
+        ("Content-Type", "text/calendar".to_string()),
+        ("x-upsert", "true".to_string()),
+    ];
+    let body = wasm_bindgen::JsValue::from_str(ics);
+    match bridge::http("PUT", &format!("{SUPABASE_URL}/storage/v1/object/calendars/{path}"), &headers, Some(&body)).await {
+        Ok((200..=299, _)) => Ok(format!("{SUPABASE_URL}/storage/v1/object/public/calendars/{path}")),
+        Ok((_, text)) => Err(ApiError {
+            status: 400,
+            message: serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(|m| format!("Could not publish the calendar: {m}")))
+                .unwrap_or_else(|| "Could not publish the calendar. Try again.".into()),
+        }),
+        Err(_) => Err(ApiError { status: 0, message: "No connection. Try again when you're online.".into() }),
+    }
 }
 
 /// Admin only: an event the admin adds is live at once (approved, owned by the admin account).
@@ -424,6 +471,8 @@ pub struct Promotion {
     pub glow: bool,
     /// Last day it shows ("YYYY-MM-DD"); empty means it runs until cleared.
     pub until: String,
+    /// YouTube link or video id played on the highlighted card; empty means no video.
+    pub youtube: String,
 }
 
 impl Promotion {
@@ -435,7 +484,7 @@ impl Promotion {
 
 /// Which events are promoted (public data: the admin sets it, everyone sees it).
 pub async fn promotions() -> HashMap<String, Promotion> {
-    call("GET", "/rest/v1/promotions?select=event_id,featured,glow,until_date", None, None, None)
+    call("GET", "/rest/v1/promotions?select=event_id,featured,glow,until_date,youtube", None, None, None)
         .await
         .ok()
         .as_ref()
@@ -450,6 +499,7 @@ pub async fn promotions() -> HashMap<String, Promotion> {
                     featured: r["featured"].as_bool().unwrap_or(false),
                     glow: r["glow"].as_bool().unwrap_or(false),
                     until: r["until_date"].as_str().unwrap_or_default().into(),
+                    youtube: r["youtube"].as_str().unwrap_or_default().into(),
                 },
             ))
         })
@@ -457,18 +507,26 @@ pub async fn promotions() -> HashMap<String, Promotion> {
 }
 
 /// Admin only: highlight (one event at a time), glow, or drop the promotion entirely.
-/// `until` is the last day it shows ("YYYY-MM-DD"), or None to run until cleared.
+/// `until` is the last day it shows ("YYYY-MM-DD"), or None to run until cleared; `youtube` is the
+/// video played on the highlighted card, or None for no video.
 pub async fn admin_set_promotion(
     ctx: Ctx,
     event_id: &str,
     featured: bool,
     glow: bool,
     until: Option<&str>,
+    youtube: Option<&str>,
 ) -> Result<(), ApiError> {
     admin_call(
         ctx,
-        "admin_set_promotion",
-        json!({ "ev_id": event_id, "ev_featured": featured, "ev_glow": glow, "ev_until": until }),
+        "admin_set_promotion_v2",
+        json!({
+            "ev_id": event_id,
+            "ev_featured": featured,
+            "ev_glow": glow,
+            "ev_until": until,
+            "ev_youtube": youtube
+        }),
     )
     .await
     .map(|_| ())

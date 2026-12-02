@@ -5,6 +5,7 @@ mod bridge;
 mod cloud;
 mod mandala;
 mod map;
+mod pages;
 mod settings;
 mod sheet;
 
@@ -196,6 +197,16 @@ fn main() {
     leptos::mount::mount_to_body(App);
 }
 
+/// The ECG trace behind the hero, drawn through its centre. Five beats span its 1520 units: a small
+/// P bump, the sharp QRS spike and a rounded T wave, so the line reads as a heartbeat, not a saw.
+const HEARTBEAT: &str = concat!(
+    "M0 90 H150 q8 -12 16 0 l10 0 l5 -34 l10 70 l9 -54 l6 18 l10 0 q10 14 20 0 ",
+    "H420 q8 -12 16 0 l10 0 l5 -34 l10 70 l9 -54 l6 18 l10 0 q10 14 20 0 ",
+    "H700 q8 -12 16 0 l10 0 l5 -34 l10 70 l9 -54 l6 18 l10 0 q10 14 20 0 ",
+    "H980 q8 -12 16 0 l10 0 l5 -34 l10 70 l9 -54 l6 18 l10 0 q10 14 20 0 ",
+    "H1260 q8 -12 16 0 l10 0 l5 -34 l10 70 l9 -54 l6 18 l10 0 q10 14 20 0 H1520",
+);
+
 #[component]
 fn App() -> impl IntoView {
     let stored = RwSignal::new(bridge::load_json::<FilterSet>(bridge::FILTERS_KEY).map(|mut f| {
@@ -313,10 +324,14 @@ fn App() -> impl IntoView {
     // shareable, and Back closes them.
     let open_id = RwSignal::new(bridge::hash_event());
     let calendar_id = RwSignal::new(bridge::hash_param("calendar"));
+    let venue_key = RwSignal::new(bridge::hash_param("venue"));
+    let artist_key = RwSignal::new(bridge::hash_param("artist"));
     let on_admin = RwSignal::new(bridge::hash_is("admin"));
     let _ = window_event_listener(ev::hashchange, move |_| {
         open_id.set(bridge::hash_event());
         calendar_id.set(bridge::hash_param("calendar"));
+        venue_key.set(bridge::hash_param("venue"));
+        artist_key.set(bridge::hash_param("artist"));
         on_admin.set(bridge::hash_is("admin"));
     });
     let _ = window_event_listener(ev::keydown, move |e| {
@@ -335,7 +350,10 @@ fn App() -> impl IntoView {
             ctx.dialog.set(Dialog::None);
         } else if open_id.with_untracked(Option::is_some) {
             bridge::close_event();
-        } else if calendar_id.with_untracked(Option::is_some) {
+        } else if calendar_id.with_untracked(Option::is_some)
+            || venue_key.with_untracked(Option::is_some)
+            || artist_key.with_untracked(Option::is_some)
+        {
             bridge::clear_and_close();
         }
     });
@@ -347,7 +365,12 @@ fn App() -> impl IntoView {
     });
     Effect::new(move |_| {
         let promo = ctx.promo_open.get() && ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active));
-        let open = open_event.with(Option::is_some) || ctx.dialog.get() != Dialog::None || calendar_id.with(Option::is_some) || promo;
+        let open = open_event.with(Option::is_some)
+            || ctx.dialog.get() != Dialog::None
+            || calendar_id.with(Option::is_some)
+            || venue_key.with(Option::is_some)
+            || artist_key.with(Option::is_some)
+            || promo;
         bridge::lock_scroll(open)
     });
 
@@ -407,6 +430,8 @@ fn App() -> impl IntoView {
         </footer>
         {move || open_event.get().map(|e| view! { <sheet::EventSheet event=e /> })}
         {move || calendar_id.get().map(|id| view! { <account::SharedCalendar user_id=id /> })}
+        {move || venue_key.get().map(|key| view! { <pages::VenuePage key=key /> })}
+        {move || artist_key.get().map(|name| view! { <pages::ArtistPage name=name /> })}
         {move || match ctx.dialog.get() {
             Dialog::Account => Some(view! { <account::AccountDialog /> }.into_any()),
             Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),
@@ -588,6 +613,15 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
     view! {
         <header class="hero">
             <canvas node_ref=canvas aria-hidden="true"></canvas>
+            // A heartbeat runs through the middle of the hero: a faint trace, a soft glow and a
+            // bright sweep travelling along it, so the header looks alive without moving text.
+            <div class="heartbeat" aria-hidden="true">
+                <svg attr:viewBox="0 0 1520 180" attr:preserveAspectRatio="none">
+                    <path class="hb-glow" d=HEARTBEAT />
+                    <path class="hb-line" d=HEARTBEAT />
+                    <path class="hb-beat" d=HEARTBEAT />
+                </svg>
+            </div>
             <div class="top-bar">
                 <Show when=move || ctx.is_admin.get()>
                     <a class="pill admin-link" href="#admin" title="Review submissions and edit events">
@@ -770,7 +804,7 @@ fn Browse(kind: Kind) -> impl IntoView {
             nearest.set(want);
         }
     };
-    // A paid highlight goes first (even when its date is later), in the big card, then the soonest.
+    // Paid highlights go first (even when their date is later), each in a big card, then the soonest.
     let page = move || {
         let promos = ctx.promos.get();
         let today = bridge::today();
@@ -986,6 +1020,26 @@ fn GenreChip(genre: &'static str, genres: RwSignal<Vec<String>>, counts: Memo<Ha
     }
 }
 
+/// The 11-character id of a YouTube watch link, short link, embed link or plain id.
+pub fn youtube_id(input: &str) -> Option<String> {
+    let s = input.trim();
+    let ok = |id: &str| id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if ok(s) {
+        return Some(s.to_string());
+    }
+    for key in ["v=", "youtu.be/", "/embed/", "/shorts/", "/live/"] {
+        if let Some(at) = s.find(key) {
+            let rest = &s[at + key.len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
+            let id = &rest[..end];
+            if ok(id) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[component]
 fn EventCard(event: Event) -> impl IntoView {
     let ctx = ctx();
@@ -1002,6 +1056,11 @@ fn EventCard(event: Event) -> impl IntoView {
             if p.active(&today) { p } else { cloud::Promotion::default() }
         })
     };
+    // A highlighted event can carry a video, which plays right on its card.
+    let video = Signal::derive(move || {
+        let p = promo.get();
+        p.featured.then(|| youtube_id(&p.youtube)).flatten()
+    });
     view! {
         <article
             class=format!("tile f-{}", fam_of(&event))
@@ -1039,6 +1098,22 @@ fn EventCard(event: Event) -> impl IntoView {
                     </ul>
                 </div>
             </a>
+            {move || {
+                video
+                    .get()
+                    .map(|id| {
+                        view! {
+                            <div class="video">
+                                <iframe
+                                    src=format!("https://www.youtube-nocookie.com/embed/{id}?rel=0")
+                                    title="Video for this event"
+                                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                                    allowfullscreen=true
+                                ></iframe>
+                            </div>
+                        }
+                    })
+            }}
             <div class="actions">
                 <SaveButton event=event.clone() saved=ctx.saved />
                 <a class="link" href=href on:click=|_| bridge::mark_opened()>"Details"</a>
