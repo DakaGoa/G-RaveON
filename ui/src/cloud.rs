@@ -503,6 +503,134 @@ pub async fn unread_messages(ctx: Ctx) -> Option<u32> {
     admin_call(ctx, "admin_unread_messages", json!({})).await.ok().and_then(|v| v.as_u64()).map(|n| n as u32)
 }
 
+/// One view of a tab or an event, counted at most once per app load and path. No identifiers:
+/// just the path and the day (filled in by the database).
+pub async fn record_view(path: &str) {
+    std::thread_local! {
+        static VIEWED: std::cell::RefCell<std::collections::HashSet<String>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    if path.is_empty() || !VIEWED.with(|v| v.borrow_mut().insert(path.to_string())) {
+        return;
+    }
+    let row = json!({ "path": path });
+    let _ = call("POST", "/rest/v1/views", Some(row), None, Some("return=minimal")).await;
+}
+
+#[derive(Clone, PartialEq)]
+pub struct ViewRow {
+    pub path: String,
+    pub hits: i64,
+}
+
+/// An organiser's public page: display name and approved events, never their contact details.
+pub async fn organiser_page(user_id: &str) -> Option<(String, Vec<Event>)> {
+    let v = call(
+        "POST",
+        "/rest/v1/rpc/organiser_events",
+        Some(json!({ "org": user_id })),
+        None,
+        None,
+    )
+    .await
+    .ok()?;
+    let name = v["name"].as_str().unwrap_or_default().to_string();
+    let events = v["events"].as_array()?.iter().filter_map(rave_core::community_event).collect();
+    Some((name, events))
+}
+
+/// The approved claim on a venue page (the club that runs it), if one exists.
+pub async fn venue_claim(key: &str) -> Option<(String, String)> {
+    let k = bridge::encode(key);
+    let v = call(
+        "GET",
+        &format!("/rest/v1/venue_claims?venue_key=eq.{k}&select=name,website&limit=1"),
+        None,
+        None,
+        None,
+    )
+    .await
+    .ok()?;
+    let r = v.as_array()?.first()?;
+    Some((
+        r["name"].as_str().unwrap_or_default().to_string(),
+        r["website"].as_str().unwrap_or_default().to_string(),
+    ))
+}
+
+/// A club asking for its venue page to be verified. Anyone can send one; only the admin reads it.
+pub async fn claim_venue(
+    key: &str,
+    venue: &str,
+    city: &str,
+    name: &str,
+    email: &str,
+    website: &str,
+    note: &str,
+) -> Result<(), ApiError> {
+    let row = json!({
+        "venue_key": key,
+        "venue": venue.trim(),
+        "city": city.trim(),
+        "name": name.trim(),
+        "email": email.trim(),
+        "website": website.trim(),
+        "note": note.trim()
+    });
+    call("POST", "/rest/v1/venue_claims", Some(row), None, Some("return=minimal")).await.map(|_| ())
+}
+
+#[derive(Clone, PartialEq)]
+pub struct VenueClaim {
+    pub id: i64,
+    pub venue_key: String,
+    pub name: String,
+    pub email: String,
+    pub website: String,
+    pub note: String,
+    pub status: String,
+}
+
+/// Admin only: every claim, newest first.
+pub async fn admin_venue_claims(ctx: Ctx) -> Vec<VenueClaim> {
+    admin_call(ctx, "admin_venue_claims", json!({}))
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| {
+            Some(VenueClaim {
+                id: r["id"].as_i64()?,
+                venue_key: r["venue_key"].as_str().unwrap_or_default().into(),
+                name: r["name"].as_str().unwrap_or_default().into(),
+                email: r["email"].as_str().unwrap_or_default().into(),
+                website: r["website"].as_str().unwrap_or_default().into(),
+                note: r["note"].as_str().unwrap_or_default().into(),
+                status: r["status"].as_str().unwrap_or_default().into(),
+            })
+        })
+        .collect()
+}
+
+pub async fn set_venue_claim(ctx: Ctx, id: i64, status: &str) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_set_venue_claim", json!({ "claim_id": id, "new_status": status }))
+        .await
+        .map(|_| ())
+}
+
+/// Admin only: the most opened tabs and events over the last `days` days.
+pub async fn admin_views(ctx: Ctx, days: i64) -> Vec<ViewRow> {
+    admin_call(ctx, "admin_views", json!({ "days": days }))
+        .await
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| Some(ViewRow { path: r["path"].as_str()?.to_string(), hits: r["hits"].as_i64()? }))
+        .collect()
+}
+
 // ---- The start-up banner: an advertised event, filled in by the admin only ----
 
 #[derive(Clone, PartialEq, Default)]

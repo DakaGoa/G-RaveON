@@ -13,6 +13,8 @@ enum Section {
     AddEvent,
     Events,
     Banner,
+    Views,
+    Claims,
 }
 
 /// Re-reads the pending count and the event list after an admin change.
@@ -47,6 +49,141 @@ pub fn AdminPage() -> impl IntoView {
     }
 }
 
+/// Admin only: what people open, from the site's own counter (no cookies, accounts or addresses).
+#[component]
+fn ViewStats() -> impl IntoView {
+    let ctx = ctx();
+    let days = RwSignal::new(7_i64);
+    let rows = RwSignal::new(None::<Vec<cloud::ViewRow>>);
+    let reload = move || {
+        spawn_local(async move { rows.set(Some(cloud::admin_views(ctx, days.get_untracked()).await)) });
+    };
+    reload();
+    view! {
+        <p class="hint">
+            "What people open, counted by this site itself: one hit per app open, per tab and per event opened, with no cookies, accounts, addresses or device details recorded."
+        </p>
+        <div class="actions">
+            {[7_i64, 30, 90]
+                .into_iter()
+                .map(|d| {
+                    view! {
+                        <button
+                            class="ghost"
+                            aria-pressed=move || (days.get() == d).to_string()
+                            on:click=move |_| {
+                                days.set(d);
+                                reload();
+                            }
+                        >
+                            {format!("Last {d} days")}
+                        </button>
+                    }
+                })
+                .collect_view()}
+        </div>
+        {move || match rows.get() {
+            None => view! { <p class="hint">"Loading…"</p> }.into_any(),
+            Some(list) if list.is_empty() => {
+                view! { <p class="empty">"Nothing counted yet. Views show up within a day."</p> }.into_any()
+            }
+            Some(list) => {
+                view! {
+                    <ul class="view-list">
+                        {list
+                            .into_iter()
+                            .map(|r| {
+                                view! {
+                                    <li>
+                                        <span class="view-path">{view_label(&r.path)}</span>
+                                        <span class="view-hits">{r.hits}</span>
+                                    </li>
+                                }
+                            })
+                            .collect_view()}
+                    </ul>
+                }
+                    .into_any()
+            }
+        }}
+    }
+}
+
+/// Tabs read as words; an event keeps its id, which is how the site names it.
+fn view_label(path: &str) -> String {
+    match path.split_once('/') {
+        Some(("tab", name)) => {
+            let mut chars = name.chars();
+            format!("Tab · {}", chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default())
+        }
+        Some(("event", id)) => format!("Event · {id}"),
+        Some(("app", what)) => format!("App · {what}"),
+        _ => path.to_string(),
+    }
+}
+
+/// Admin only: clubs asking to have their venue page verified.
+#[component]
+fn VenueClaims() -> impl IntoView {
+    let ctx = ctx();
+    let rows = RwSignal::new(None::<Vec<cloud::VenueClaim>>);
+    let reload = move || {
+        spawn_local(async move { rows.set(Some(cloud::admin_venue_claims(ctx).await)) });
+    };
+    reload();
+    let set = move |id: i64, status: &'static str| {
+        spawn_local(async move {
+            match cloud::set_venue_claim(ctx, id, status).await {
+                Ok(()) => reload(),
+                Err(e) => ctx.toast.set(Some(e.to_string())),
+            }
+        });
+    };
+    view! {
+        <p class="hint">
+            "A club claiming its venue page. Approving shows its name and website on the page; the venue's own details are still corrected from Edit events, where each night carries its address."
+        </p>
+        {move || match rows.get() {
+            None => view! { <p class="hint">"Loading…"</p> }.into_any(),
+            Some(list) if list.is_empty() => view! { <p class="empty">"No claims yet."</p> }.into_any(),
+            Some(list) => {
+                view! {
+                    <ul class="inbox-list">
+                        {list
+                            .into_iter()
+                            .map(|c| {
+                                let id = c.id;
+                                let done = c.status == "approved";
+                                view! {
+                                    <li class="inbox-item" class:new=c.status == "pending">
+                                        <div class="inbox-head">
+                                            <strong>{c.venue_key.clone()}</strong>
+                                            <span class=format!("status {}", c.status)>{c.status.clone()}</span>
+                                            <span class="place">{c.email.clone()}</span>
+                                        </div>
+                                        <p class="pre">{c.note.clone()}</p>
+                                        <p class="hint">{format!("{} · {}", c.name, c.website)}</p>
+                                        <div class="actions">
+                                            {(!done)
+                                                .then(|| {
+                                                    view! {
+                                                        <button class="ghost" on:click=move |_| set(id, "approved")>"Approve"</button>
+                                                        <button class="ghost" on:click=move |_| set(id, "rejected")>"Reject"</button>
+                                                    }
+                                                })}
+                                        </div>
+                                    </li>
+                                }
+                            })
+                            .collect_view()}
+                    </ul>
+                }
+                    .into_any()
+            }
+        }}
+    }
+}
+
 #[component]
 fn AdminTools() -> impl IntoView {
     let ctx = ctx();
@@ -76,6 +213,8 @@ fn AdminTools() -> impl IntoView {
             {tab(Section::AddEvent, "Add event")}
             {tab(Section::Events, "Edit events")}
             {tab(Section::Banner, "Banner / ad")}
+            {tab(Section::Views, "Views")}
+            {tab(Section::Claims, "Venue claims")}
         </div>
         {move || match section.get() {
             Section::Pending => view! { <Submissions statuses=&["pending"] /> }.into_any(),
@@ -83,6 +222,8 @@ fn AdminTools() -> impl IntoView {
             Section::AddEvent => view! { <AddEvent /> }.into_any(),
             Section::Events => view! { <EventsEditor /> }.into_any(),
             Section::Banner => view! { <BannerSection /> }.into_any(),
+            Section::Views => view! { <ViewStats /> }.into_any(),
+            Section::Claims => view! { <VenueClaims /> }.into_any(),
         }}
     }
 }

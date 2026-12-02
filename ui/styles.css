@@ -286,6 +286,22 @@ button { cursor: pointer; }
   border-radius: 16px;
   background: var(--night-2);
 }
+/* Admin → Views: a plain two-column list, no chart to decode. */
+.view-list { display: grid; gap: 2px; margin: 10px 0 0; padding: 0; list-style: none; }
+.view-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--night-2);
+}
+.view-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A claimed venue names the club that runs it, above its upcoming nights. */
+.venue-owner { margin: 2px 0 12px; color: var(--mute); }
+.venue-claim { margin: 10px 0 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--night-2); }
+.view-hits { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--psytrance); }
 
 /* Start-up banner: the advertised event over the whole screen, lit at its edges. */
 @property --promo-spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }

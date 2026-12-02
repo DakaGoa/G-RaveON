@@ -326,12 +326,14 @@ fn App() -> impl IntoView {
     let calendar_id = RwSignal::new(bridge::hash_param("calendar"));
     let venue_key = RwSignal::new(bridge::hash_param("venue"));
     let artist_key = RwSignal::new(bridge::hash_param("artist"));
+    let organiser_id = RwSignal::new(bridge::hash_param("organiser"));
     let on_admin = RwSignal::new(bridge::hash_is("admin"));
     let _ = window_event_listener(ev::hashchange, move |_| {
         open_id.set(bridge::hash_event());
         calendar_id.set(bridge::hash_param("calendar"));
         venue_key.set(bridge::hash_param("venue"));
         artist_key.set(bridge::hash_param("artist"));
+        organiser_id.set(bridge::hash_param("organiser"));
         on_admin.set(bridge::hash_is("admin"));
     });
     let _ = window_event_listener(ev::keydown, move |e| {
@@ -353,8 +355,27 @@ fn App() -> impl IntoView {
         } else if calendar_id.with_untracked(Option::is_some)
             || venue_key.with_untracked(Option::is_some)
             || artist_key.with_untracked(Option::is_some)
+            || organiser_id.with_untracked(Option::is_some)
         {
             bridge::clear_and_close();
+        }
+    });
+    // The site's own usage count: one hit per app open, per tab and per event opened.
+    // No identifiers are sent: the row is only the path and the day.
+    spawn_local(cloud::record_view("app/open"));
+    Effect::new(move |_| {
+        let path = match ctx.tab.get() {
+            Tab::Parties => "tab/parties",
+            Tab::Festivals => "tab/festivals",
+            Tab::Calendar => "tab/calendar",
+            Tab::Alerts => "tab/alerts",
+        };
+        spawn_local(cloud::record_view(path));
+    });
+    Effect::new(move |_| {
+        if let Some(id) = open_id.get() {
+            let path = format!("event/{id}");
+            spawn_local(async move { cloud::record_view(&path).await });
         }
     });
     let open_event = Memo::new(move |_| {
@@ -370,6 +391,7 @@ fn App() -> impl IntoView {
             || calendar_id.with(Option::is_some)
             || venue_key.with(Option::is_some)
             || artist_key.with(Option::is_some)
+            || organiser_id.with(Option::is_some)
             || promo;
         bridge::lock_scroll(open)
     });
@@ -435,6 +457,7 @@ fn App() -> impl IntoView {
         {move || calendar_id.get().map(|id| view! { <account::SharedCalendar user_id=id /> })}
         {move || venue_key.get().map(|key| view! { <pages::VenuePage key=key /> })}
         {move || artist_key.get().map(|name| view! { <pages::ArtistPage name=name /> })}
+        {move || organiser_id.get().map(|id| view! { <pages::OrganiserPage user_id=id /> })}
         {move || match ctx.dialog.get() {
             Dialog::Account => Some(view! { <account::AccountDialog /> }.into_any()),
             Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),

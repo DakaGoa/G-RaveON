@@ -175,6 +175,22 @@ fn SignedIn() -> impl IntoView {
                 }}
             </a>
         </Show>
+        {move || {
+            ctx.session.with(|s| {
+                s.as_ref()
+                    .map(|s| {
+                        let uid = s.user_id.clone();
+                        view! {
+                            <p class="hint">
+                                "Your public page lists the events you had approved: "
+                                <a class="link" href=format!("#organiser={uid}") on:click=move |_| ctx.dialog.set(Dialog::None)>
+                                    {format!("#organiser={uid}")}
+                                </a>
+                            </p>
+                        }
+                    })
+            })
+        }}
         <div class="form">
             <label class="field">
                 <span>"Display name (shown on your shared calendar)"</span>
