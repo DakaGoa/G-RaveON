@@ -805,8 +805,12 @@ pub async fn upload_event_video(ctx: Ctx, file: web_sys::File) -> Result<String,
             Ok((200..=299, _)) => return Ok(format!("{SUPABASE_URL}/storage/v1/object/public/{bucket}/{path}")),
             Ok((_, text)) => {
                 let text = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(str::to_string));
-                // A bucket that does not exist yet is worth skipping; any other refusal stands.
-                if text.as_deref().is_some_and(|m| m.contains("Bucket not found")) {
+                // A bucket that does not exist yet, or one that will not take this video, is worth
+                // skipping; any other refusal stands.
+                if text
+                    .as_deref()
+                    .is_some_and(|m| m.contains("Bucket not found") || m.contains("is not supported"))
+                {
                     continue;
                 }
                 return Err(text.map(|m| format!("The upload failed: {m}")).unwrap_or_else(|| "The upload failed. Try again.".into()));
@@ -814,7 +818,7 @@ pub async fn upload_event_video(ctx: Ctx, file: web_sys::File) -> Result<String,
             Err(_) => return Err("No connection. Try again when you're online.".into()),
         }
     }
-    Err("This site has no storage for videos yet. Paste a YouTube or video link instead.".into())
+    Err("This site has no storage for videos yet: create a public `videos` bucket in Supabase (MP4, WebM and MOV) to take them. For now, paste a YouTube or video link instead.".into())
 }
 
 /// All admin edits (public data: they are applied for everyone).

@@ -374,6 +374,7 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                                     />
                                 </label>
                                 <p class="hint">"MP4, WebM or MOV, up to 25 MB. Uploading fills in the link above; save to publish it."</p>
+                                {move || video_upload_msg.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
                                 <div class="actions">
                                     <button class="button" disabled=move || video_busy.get() on:click=move |_| save_video.run(())>
                                         {move || if video_busy.get() { "Saving…" } else { "Save video" }}
