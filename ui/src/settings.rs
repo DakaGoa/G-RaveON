@@ -62,6 +62,10 @@ pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> imp
                             "Install app"
                         </button>
                     </Show>
+                    <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Highlighted)>
+                        "Highlighted"
+                        <span class="menu-note">"from 2 €"</span>
+                    </button>
                     <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::Contact)>"Contact"</button>
                     <button class="menu-item" role="menuitem" on:click=move |_| go(Dialog::About)>"About"</button>
                     <Show when=move || ctx.is_admin.get()>
@@ -318,6 +322,19 @@ pub fn PromoBanner(banner: cloud::Banner, on_close: Callback<()>) -> impl IntoVi
 /// Admin only: write the start-up banner (only the admin account can save it).
 #[component]
 pub fn BannerDialog() -> impl IntoView {
+    view! {
+        <DialogShell title="Start-up banner">
+            <p class="hint">
+                "The full-screen advertisement shown when the site or app opens. Only you can change it; visitors close it with the X."
+            </p>
+            <BannerForm />
+        </DialogShell>
+    }
+}
+
+/// The banner's fields and Save button, used by the Settings dialog and the admin page.
+#[component]
+pub fn BannerForm() -> impl IntoView {
     let ctx = ctx();
     let loaded = RwSignal::new(false);
     let title = RwSignal::new(String::new());
@@ -325,6 +342,7 @@ pub fn BannerDialog() -> impl IntoView {
     let image = RwSignal::new(String::new());
     let url = RwSignal::new(String::new());
     let active = RwSignal::new(false);
+    let event_id = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     spawn_local(async move {
@@ -334,6 +352,7 @@ pub fn BannerDialog() -> impl IntoView {
             image.set(b.image.clone());
             url.set(b.url.clone());
             active.set(b.active);
+            event_id.set(b.event_id.clone());
             ctx.banner.set(Some(b));
         }
         loaded.set(true);
@@ -345,6 +364,7 @@ pub fn BannerDialog() -> impl IntoView {
             image: image.get_untracked().trim().to_string(),
             url: url.get_untracked().trim().to_string(),
             active: active.get_untracked(),
+            event_id: event_id.get_untracked(),
         };
         if b.active && b.title.is_empty() {
             message.set(Some("Give the banner a headline before turning it on.".into()));
@@ -377,10 +397,7 @@ pub fn BannerDialog() -> impl IntoView {
         });
     };
     view! {
-        <DialogShell title="Start-up banner">
-            <p class="hint">
-                "The full-screen advertisement shown when the site or app opens. Only you can change it; visitors close it with the X."
-            </p>
+        <div class="banner-form">
             {move || {
                 if !loaded.get() {
                     view! { <p class="hint">"Loading…"</p> }.into_any()
@@ -435,6 +452,111 @@ pub fn BannerDialog() -> impl IntoView {
                     }
                         .into_any()
                 }
+            }}
+        </div>
+    }
+}
+
+/// The three paid spots, their prices, and a Send button that opens the conversation with the admin.
+#[component]
+pub fn HighlightDialog() -> impl IntoView {
+    let ctx = ctx();
+    let signed_in = ctx.session.with_untracked(|s| s.as_ref().map(|s| s.email.clone()).unwrap_or_default());
+    let email = RwSignal::new(signed_in);
+    let event = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let sent = RwSignal::new(None::<String>);
+    let request = Callback::new(move |(plan, price): (String, u32)| {
+        let (to, what) = (email.get_untracked().trim().to_string(), event.get_untracked().trim().to_string());
+        if !to.contains('@') || !to.rsplit('.').next().is_some_and(|tld| tld.len() >= 2) {
+            error.set(Some("Add your email address, so I can reply.".into()));
+            return;
+        }
+        if what.is_empty() {
+            error.set(Some("Add the event you want to promote: its name, or a link.".into()));
+            return;
+        }
+        let body = format!(
+            "Highlight request: {plan} ({price} €)\n\nEvent: {what}\n\nI'd like this to be the start of our conversation."
+        );
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match cloud::send_message(&to, &body).await {
+                Ok(()) => {
+                    sent.set(Some(format!("{plan} ({price} €)")));
+                    event.set(String::new());
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    });
+    let plans = [
+        ("Main full-page banner", 20u32, "The advertisement everyone sees, over the whole screen, when the site or app opens."),
+        ("Highlighted event", 5, "First in the event list, in a card twice the size of the others."),
+        ("Glowing event", 2, "Your card gets a pulsing glow so it stands out in the list."),
+    ];
+    view! {
+        <DialogShell title="Highlighted & ads">
+            <p class="hint">
+                "Put your event in front of everyone. Pick a spot, tell me which event it is, and press Send: your message starts our conversation and I reply by email with the payment details. One-off price per event, live within 24 hours of payment."
+            </p>
+            <div class="form plans-form">
+                <label class="field">
+                    <span>"Your email (for my reply)"</span>
+                    <input
+                        type="email"
+                        autocomplete="email"
+                        placeholder="you@example.com"
+                        prop:value=move || email.get()
+                        on:input=move |ev| email.set(event_target_value(&ev))
+                    />
+                </label>
+                <label class="field">
+                    <span>"Your event (name, or a link)"</span>
+                    <input
+                        type="text"
+                        maxlength="300"
+                        placeholder="e.g. Solar Fields, Belgrade, 12 Dec"
+                        prop:value=move || event.get()
+                        on:input=move |ev| event.set(event_target_value(&ev))
+                    />
+                </label>
+            </div>
+            <div class="plans">
+                {plans
+                    .into_iter()
+                    .map(|(name, price, blurb)| {
+                        view! {
+                            <div class="plan">
+                                <strong>{name}</strong>
+                                <span class="price">{format!("{price} €")}</span>
+                                <p>{blurb}</p>
+                                <button
+                                    class="button"
+                                    disabled=move || busy.get()
+                                    on:click=move |_| request.run((name.to_string(), price))
+                                >
+                                    {format!("Send · {price} €")}
+                                </button>
+                            </div>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+            {move || error.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
+            {move || {
+                sent
+                    .get()
+                    .map(|plan| {
+                        view! {
+                            <p class="form-msg ok" role="status">
+                                {format!("{plan} requested. Check your email: I'll send the payment details, and the spot goes live within 24 hours of payment.")}
+                            </p>
+                        }
+                    })
             }}
         </DialogShell>
     }

@@ -54,6 +54,8 @@ enum Dialog {
     None,
     Account,
     Submit,
+    /// The paid spots (banner, highlighted, glowing) and how to get them.
+    Highlighted,
     /// The Settings menu's contact chat box.
     Contact,
     About,
@@ -168,6 +170,8 @@ struct Ctx {
     pending: RwSignal<u32>,
     /// Unread contact messages (admin only).
     inbox_unread: RwSignal<u32>,
+    /// Paid promotion per event id: highlighted at the top, glowing, or both.
+    promos: RwSignal<HashMap<String, cloud::Promotion>>,
     /// The start-up banner, once it is loaded.
     banner: RwSignal<Option<cloud::Banner>>,
     /// Whether the banner is on screen (hidden while it is off or closed).
@@ -220,6 +224,7 @@ fn App() -> impl IntoView {
         is_admin: RwSignal::new(false),
         pending: RwSignal::new(0),
         inbox_unread: RwSignal::new(0),
+        promos: RwSignal::new(HashMap::new()),
         banner: RwSignal::new(None),
         promo_open: RwSignal::new(true),
     };
@@ -249,6 +254,10 @@ fn App() -> impl IntoView {
         if let Some(b) = cloud::banner().await {
             ctx.banner.set(Some(b));
         }
+    });
+    // Which events the admin has promoted (highlighted / glowing).
+    spawn_local(async move {
+        ctx.promos.set(cloud::promotions().await);
     });
     cloud::install_sync(ctx);
     alerts::install_notifier(ctx);
@@ -401,6 +410,7 @@ fn App() -> impl IntoView {
         {move || match ctx.dialog.get() {
             Dialog::Account => Some(view! { <account::AccountDialog /> }.into_any()),
             Dialog::Submit => Some(view! { <account::SubmitDialog /> }.into_any()),
+            Dialog::Highlighted => Some(view! { <settings::HighlightDialog /> }.into_any()),
             Dialog::Contact => Some(view! { <settings::ContactDialog /> }.into_any()),
             Dialog::About => Some(view! { <settings::AboutDialog /> }.into_any()),
             Dialog::Inbox => Some(view! { <settings::InboxDialog /> }.into_any()),
@@ -760,7 +770,16 @@ fn Browse(kind: Kind) -> impl IntoView {
             nearest.set(want);
         }
     };
-    let page = move || shown.get().into_iter().take(limit.get()).collect::<Vec<_>>();
+    // A paid highlight goes first (even when its date is later), in the big card, then the soonest.
+    let page = move || {
+        let promos = ctx.promos.get();
+        let (mut first, rest): (Vec<Event>, Vec<Event>) = shown
+            .get()
+            .into_iter()
+            .partition(|e| promos.get(&e.id).is_some_and(|p| p.featured));
+        first.extend(rest.into_iter().take(limit.get().saturating_sub(first.len())));
+        first
+    };
     let has_more = move || shown.with(Vec::len) > limit.get();
     let noun = if kind == Kind::Festival { ("festival", "festivals") } else { ("party", "parties") };
     let summary = move || {
@@ -973,8 +992,16 @@ fn EventCard(event: Event) -> impl IntoView {
     let href = bridge::event_href(&event.id);
     let point = event.lat.zip(event.lon);
     let distance = move || ctx.here.get().zip(point).map(|(h, p)| format!(" ({:.0} km)", km(h, p)));
+    let promo = {
+        let id = event.id.clone();
+        Signal::derive(move || ctx.promos.with(|m| m.get(&id).copied().unwrap_or_default()))
+    };
     view! {
-        <article class=format!("tile f-{}", fam_of(&event))>
+        <article
+            class=format!("tile f-{}", fam_of(&event))
+            class:featured=move || promo.get().featured
+            class:glow=move || promo.get().glow
+        >
             <a class="open" href=href.clone() on:click=|_| bridge::mark_opened()>
                 <div class="flyer" class:none={event.image.is_none()}>
                     {event.image.clone().map(|src| {
@@ -987,6 +1014,9 @@ fn EventCard(event: Event) -> impl IntoView {
                         <span>{MONTHS[m as usize - 1]} {(y != year_now()).then(|| format!(" {y}"))}</span>
                     </div>
                     {is_free(&event).then(|| view! { <span class="free-badge">"Free"</span> })}
+                    <Show when=move || promo.get().featured>
+                        <span class="promo-badge">"Highlighted"</span>
+                    </Show>
                 </div>
                 <div class="body">
                     <h3>{event.title.clone()}</h3>

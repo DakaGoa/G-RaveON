@@ -827,7 +827,8 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
 .admin { padding-top: 28px; padding-bottom: 60px; }
 .admin-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .admin-head h2 { margin: 0; font: 800 clamp(1.6rem, 4vw, 2.2rem) var(--display); }
-.admin-tabs { margin: 6px 0 18px; flex-wrap: wrap; }
+/* Five sections now: let the chips wrap instead of pushing the page sideways. */
+.admin-tabs { width: auto; max-width: 100%; margin: 6px 0 18px; flex-wrap: wrap; }
 .admin-tabs button { display: inline-flex; align-items: center; gap: 8px; }
 .admin-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .admin-item { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--night-2); }
@@ -856,3 +857,52 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
 .upload:focus-within { outline: 2px solid var(--techno); outline-offset: 2px; }
 .flyer-preview { max-width: min(220px, 100%); max-height: 300px; border-radius: 12px; border: 1px solid var(--line); object-fit: contain; background: var(--night); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Paid promotion: a highlighted event takes a bigger card at the top; glowing cards pulse. */
+.promo-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--psytrance);
+  color: #0d0524;
+  font: 700 0.72rem var(--display);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.grid .tile.featured { outline-color: color-mix(in oklab, var(--psytrance) 55%, transparent); }
+@media (min-width: 760px) {
+  .grid .tile.featured { grid-column: span 2; grid-row: span 2; }
+  .grid .tile.featured .body h3 { font-size: 1.45rem; }
+  .grid .tile.featured .flyer { flex: 1; aspect-ratio: auto; min-height: 240px; }
+}
+.tile.glow { animation: tile-glow 3s ease-in-out infinite; }
+@keyframes tile-glow {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--c) 55%, transparent), 0 0 26px -8px var(--c); }
+  50% { box-shadow: 0 0 0 1px var(--c), 0 0 48px -4px var(--c); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tile.glow { animation: none; box-shadow: 0 0 0 1px var(--c), 0 0 30px -8px var(--c); }
+}
+
+/* Admin promotion switches, and the paid-spot plans in the Highlighted dialog. */
+.promo-controls { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--night); }
+.field-label { font: 600 0.78rem var(--display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--mute); }
+.promo-controls .hint { margin: 2px 0 0; }
+.plans-form { margin-bottom: 14px; }
+.plans { display: grid; gap: 12px; }
+.plan {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--night);
+}
+.plan strong { font: 600 1rem var(--display); }
+.plan .price { align-self: center; font: 700 1.3rem var(--display); color: var(--psytrance); }
+.plan p { grid-column: 1 / -1; margin: 0; color: var(--mute); font-size: 0.88rem; }
+.plan .button { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
+.menu-note { margin-left: auto; color: var(--mute); font-size: 0.78rem; }

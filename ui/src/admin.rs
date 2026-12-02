@@ -10,7 +10,9 @@ use serde_json::Value;
 enum Section {
     Pending,
     Reviewed,
+    AddEvent,
     Events,
+    Banner,
 }
 
 /// Re-reads the pending count and the event list after an admin change.
@@ -71,13 +73,109 @@ fn AdminTools() -> impl IntoView {
         <div class="theme-switch inline admin-tabs" role="group" aria-label="Admin sections">
             {tab(Section::Pending, "Waiting for review")}
             {tab(Section::Reviewed, "Reviewed")}
+            {tab(Section::AddEvent, "Add event")}
             {tab(Section::Events, "Edit events")}
+            {tab(Section::Banner, "Banner / ad")}
         </div>
         {move || match section.get() {
             Section::Pending => view! { <Submissions statuses=&["pending"] /> }.into_any(),
             Section::Reviewed => view! { <Submissions statuses=&["approved", "rejected"] /> }.into_any(),
+            Section::AddEvent => view! { <AddEvent /> }.into_any(),
             Section::Events => view! { <EventsEditor /> }.into_any(),
+            Section::Banner => view! { <BannerSection /> }.into_any(),
         }}
+    }
+}
+
+/// Admin: put an event on the site at once, without it waiting for review.
+#[component]
+fn AddEvent() -> impl IntoView {
+    let ctx = ctx();
+    let f = Fields::blank();
+    let busy = RwSignal::new(false);
+    let message = RwSignal::new(None::<String>);
+    let added = RwSignal::new(None::<String>);
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let row = match f.submission() {
+            Ok(r) => r,
+            Err(problem) => {
+                message.set(Some(problem.into()));
+                return;
+            }
+        };
+        let title = row["title"].as_str().unwrap_or_default().to_string();
+        busy.set(true);
+        message.set(None);
+        spawn_local(async move {
+            match cloud::admin_add_event(ctx, row).await {
+                Ok(()) => {
+                    ctx.toast.set(Some(format!("Added \"{title}\": it's live for everyone now.")));
+                    added.set(Some(title));
+                    clear(f);
+                    after_change(ctx);
+                }
+                Err(e) => message.set(Some(e.to_string())),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <p class="hint">
+            "Your event is live right away, with no review. It survives rescans like an approved submission, shows under Reviewed, and can be corrected under Edit events."
+        </p>
+        {move || {
+            added
+                .get()
+                .map(|title| {
+                    view! { <p class="form-msg ok" role="status">{format!("{title} is on the site now.")}</p> }
+                })
+        }}
+        <form class="form grid-form" on:submit=submit>
+            <FieldsForm f=f contact=true />
+            {move || message.get().map(|m| view! { <p class="form-msg wide" role="status">{m}</p> })}
+            <div class="actions wide">
+                <button class="button" type="submit" disabled=move || busy.get()>
+                    {move || if busy.get() { "Adding…" } else { "Add event" }}
+                </button>
+            </div>
+        </form>
+    }
+}
+
+/// Empties the form after an event was added, so the next one starts blank.
+fn clear(f: Fields) {
+    let blank = Fields::blank();
+    for (field, empty) in [
+        (f.title, blank.title),
+        (f.kind, blank.kind),
+        (f.start_d, blank.start_d),
+        (f.start_t, blank.start_t),
+        (f.end_d, blank.end_d),
+        (f.end_t, blank.end_t),
+        (f.venue, blank.venue),
+        (f.city, blank.city),
+        (f.country, blank.country),
+        (f.url, blank.url),
+        (f.image, blank.image),
+        (f.lineup, blank.lineup),
+        (f.info, blank.info),
+        (f.fee, blank.fee),
+        (f.contact, blank.contact),
+    ] {
+        field.set(empty.get_untracked());
+    }
+    f.genres.set(Vec::new());
+}
+
+/// Admin: the advertisement everyone sees when the site or app opens.
+#[component]
+fn BannerSection() -> impl IntoView {
+    view! {
+        <p class="hint">
+            "Fill this in and turn it on to advertise an event over the whole screen when the site or app opens. Saving previews it; visitors close it with the X."
+        </p>
+        <crate::settings::BannerForm />
     }
 }
 
@@ -220,6 +318,7 @@ fn EventsEditor() -> impl IntoView {
         })
     });
     view! {
+        <PromotedEvents />
         <p class="hint">"Find an event to correct its details or hide it. Edits show for everyone right away and survive rescans."</p>
         <label class="field search">
             <span>"Find event"</span>
@@ -265,6 +364,74 @@ fn EventsEditor() -> impl IntoView {
     }
 }
 
+/// The paid spots that are live right now, so they can be cleared without finding the event.
+#[component]
+fn PromotedEvents() -> impl IntoView {
+    let ctx = ctx();
+    let promoted = Memo::new(move |_| {
+        let promos = ctx.promos.get();
+        let mut list: Vec<(Event, cloud::Promotion)> = ctx
+            .feed
+            .with(|f| {
+                f.as_ref()
+                    .map(|f| {
+                        f.events
+                            .iter()
+                            .filter_map(|e| promos.get(&e.id).map(|p| (e.clone(), *p)))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+        list.sort_by(|a, b| {
+            (!a.1.featured, &a.0.start).cmp(&(!b.1.featured, &b.0.start))
+        });
+        list
+    });
+    let clear = Callback::new(move |id: String| {
+        spawn_local(async move {
+            match cloud::admin_set_promotion(ctx, &id, false, false).await {
+                Ok(()) => {
+                    ctx.promos.update(|m| {
+                        m.remove(&id);
+                    });
+                    ctx.toast.set(Some("Spot cleared: the event is back to normal.".into()));
+                }
+                Err(e) => ctx.toast.set(Some(e.to_string())),
+            }
+        });
+    });
+    view! {
+        <h3>"Promoted events"</h3>
+        <Show
+            when=move || !promoted.with(|p| p.is_empty())
+            fallback=|| view! { <p class="empty">"No highlighted or glowing events right now."</p> }
+        >
+            <ul class="admin-list">
+                <For each=move || promoted.get() key=|(e, p): &(Event, cloud::Promotion)| format!("{}:{}{}", e.id, p.featured, p.glow) let:row>
+                    {
+                        let (event, promo) = row;
+                        let id = event.id.clone();
+                        view! {
+                            <li class=format!("admin-item hit f-{}", crate::fam_of(&event))>
+                                <div class="admin-item-head">
+                                    <strong>{event.title.clone()}</strong>
+                                    <span class="when">{when(&event)}</span>
+                                    <span class="place">{place(&event)}</span>
+                                    {promo.featured.then(|| view! { <span class="status approved">"Highlighted"</span> })}
+                                    {promo.glow.then(|| view! { <span class="status pending">"Glowing"</span> })}
+                                </div>
+                                <div class="actions">
+                                    <button class="ghost" on:click=move |_| clear.run(id.clone())>"Clear spotlight"</button>
+                                </div>
+                            </li>
+                        }
+                    }
+                </For>
+            </ul>
+        </Show>
+    }
+}
+
 #[component]
 fn EventRow(event: Event, open: RwSignal<Option<String>>, on_change: Callback<()>) -> impl IntoView {
     let id = event.id.clone();
@@ -300,6 +467,74 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
     let hidden = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
+    // Promotion: these three act at once, without Save (they live outside the event's own details).
+    let ev = event.clone();
+    let id_for_banner = event.id.clone();
+    let id_for_promo = event.id.clone();
+    let id_for_set = event.id.clone();
+    let banner_on = Signal::derive(move || {
+        ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active && b.event_id == id_for_banner))
+    });
+    let promo = Signal::derive(move || ctx.promos.with(|m| m.get(&id_for_promo).copied().unwrap_or_default()));
+    let set_promo = Callback::new(move |(featured, glow): (bool, bool)| {
+        let id = id_for_set.clone();
+        spawn_local(async move {
+            match cloud::admin_set_promotion(ctx, &id, featured, glow).await {
+                Ok(()) => {
+                    ctx.promos.update(|m| {
+                        if featured || glow {
+                            m.insert(id.clone(), cloud::Promotion { featured, glow });
+                        } else {
+                            m.remove(&id);
+                        }
+                    });
+                    ctx.toast.set(Some(
+                        if featured {
+                            "Highlighted: it's first in the list now."
+                        } else if glow {
+                            "The card glows now."
+                        } else {
+                            "Promotion removed."
+                        }
+                        .into(),
+                    ));
+                }
+                Err(e) => message.set(Some(e.to_string())),
+            }
+        });
+    });
+    let set_banner = Callback::new(move |on: bool| {
+        let b = if on {
+            cloud::Banner {
+                title: ev.title.clone(),
+                subtitle: format!("{} · {}", when(&ev), place(&ev)),
+                image: ev.image.clone().unwrap_or_default(),
+                url: ev.url.clone(),
+                active: true,
+                event_id: ev.id.clone(),
+            }
+        } else {
+            let mut b = ctx.banner.get_untracked().unwrap_or_default();
+            b.active = false;
+            if b.event_id == ev.id {
+                b.event_id.clear();
+            }
+            b
+        };
+        spawn_local(async move {
+            let preview = b.active;
+            match cloud::save_banner(ctx, &b).await {
+                Ok(()) => {
+                    ctx.banner.set(Some(b));
+                    ctx.promo_open.set(preview);
+                    ctx.toast.set(Some(
+                        if preview { "This event is the start-up banner now." } else { "Banner turned off." }.into(),
+                    ));
+                }
+                Err(e) => message.set(Some(e.to_string())),
+            }
+        });
+    });
     let save = move |_| {
         let data = match f.event_changes(&event) {
             Ok(d) => d,
@@ -332,6 +567,40 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                 <input type="checkbox" prop:checked=move || hidden.get() on:change=move |ev| hidden.set(event_target_checked(&ev)) />
                 "Hide this event for everyone"
             </label>
+            <div class="wide promo-controls">
+                <span class="field-label">"Promotion"</span>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || banner_on.get()
+                        on:change=move |ev| set_banner.run(event_target_checked(&ev))
+                    />
+                    "Start-up banner: this event fills the screen when the site or app opens"
+                </label>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || promo.get().featured
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            set_promo.run((on, promo.get_untracked().glow));
+                        }
+                    />
+                    "Highlighted: first in the list, in a card twice the size"
+                </label>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || promo.get().glow
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            set_promo.run((promo.get_untracked().featured, on));
+                        }
+                    />
+                    "Glowing card"
+                </label>
+                <p class="hint">"These three apply immediately, without Save. Only one event is highlighted at a time."</p>
+            </div>
         </div>
         {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
         <div class="actions">

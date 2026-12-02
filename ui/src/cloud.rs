@@ -5,7 +5,7 @@ use leptos::{prelude::*, task::spawn_local};
 use rave_core::{Event, Feed, SUPABASE_KEY, SUPABASE_URL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Session {
@@ -303,6 +303,11 @@ pub async fn update_submission(ctx: Ctx, id: i64, fields: Value) -> Result<(), A
     admin_call(ctx, "admin_update_submission", json!({ "sub_id": id, "fields": fields })).await.map(|_| ())
 }
 
+/// Admin only: an event the admin adds is live at once (approved, owned by the admin account).
+pub async fn admin_add_event(ctx: Ctx, fields: Value) -> Result<(), ApiError> {
+    admin_call(ctx, "admin_add_event", json!({ "fields": fields })).await.map(|_| ())
+}
+
 pub async fn set_status(ctx: Ctx, id: i64, status: &str) -> Result<(), ApiError> {
     admin_call(ctx, "review_submission", json!({ "sub_id": id, "new_status": status })).await.map(|_| ())
 }
@@ -375,11 +380,13 @@ pub struct Banner {
     pub image: String,
     pub url: String,
     pub active: bool,
+    /// The event it advertises, when the admin turned it on from that event's editor.
+    pub event_id: String,
 }
 
 /// The banner shown when the site or app opens (public data: None when it was never filled in).
 pub async fn banner() -> Option<Banner> {
-    let v = call("GET", "/rest/v1/promo_banner?id=eq.1&select=title,subtitle,image,url,active", None, None, None).await.ok()?;
+    let v = call("GET", "/rest/v1/promo_banner?id=eq.1&select=title,subtitle,image,url,active,event_id", None, None, None).await.ok()?;
     let r = v.as_array()?.first()?;
     Some(Banner {
         title: r["title"].as_str().unwrap_or_default().into(),
@@ -387,6 +394,7 @@ pub async fn banner() -> Option<Banner> {
         image: r["image"].as_str().unwrap_or_default().into(),
         url: r["url"].as_str().unwrap_or_default().into(),
         active: r["active"].as_bool().unwrap_or(false),
+        event_id: r["event_id"].as_str().unwrap_or_default().into(),
     })
 }
 
@@ -400,8 +408,50 @@ pub async fn save_banner(ctx: Ctx, b: &Banner) -> Result<(), ApiError> {
             "b_subtitle": b.subtitle,
             "b_image": b.image,
             "b_url": b.url,
-            "b_active": b.active
+            "b_active": b.active,
+            "b_event_id": b.event_id
         }),
+    )
+    .await
+    .map(|_| ())
+}
+
+// ---- Paid promotion: an event highlighted at the top of the list, glowing, or both ----
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Promotion {
+    pub featured: bool,
+    pub glow: bool,
+}
+
+/// Which events are promoted (public data: the admin sets it, everyone sees it).
+pub async fn promotions() -> HashMap<String, Promotion> {
+    call("GET", "/rest/v1/promotions?select=event_id,featured,glow", None, None, None)
+        .await
+        .ok()
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let id = r["event_id"].as_str()?.to_string();
+            Some((
+                id,
+                Promotion {
+                    featured: r["featured"].as_bool().unwrap_or(false),
+                    glow: r["glow"].as_bool().unwrap_or(false),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Admin only: highlight (one event at a time), glow, or drop the promotion entirely.
+pub async fn admin_set_promotion(ctx: Ctx, event_id: &str, featured: bool, glow: bool) -> Result<(), ApiError> {
+    admin_call(
+        ctx,
+        "admin_set_promotion",
+        json!({ "ev_id": event_id, "ev_featured": featured, "ev_glow": glow }),
     )
     .await
     .map(|_| ())
