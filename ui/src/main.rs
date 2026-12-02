@@ -636,28 +636,50 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
         })
     };
     let account_label = move || ctx.session.with(|s| if s.is_some() { "Account" } else { "Sign in" });
-    // A full-page start-up banner also shows its event's picture behind the hero: just the picture,
-    // no extra text, faded away from the logo. `None` hides it.
-    let hero_pic = Memo::new(move |_| {
+    // A start-up banner also shows its event's picture in the hero's corner: just the picture, no
+    // extra text. When that event is in the feed the card links to it, so the advertisement leads
+    // somewhere; otherwise it stays a plain (hidden from screen readers) image.
+    let hero_card = Memo::new(move |_| {
         let b = ctx.banner.get()?;
         if !b.active {
             return None;
         }
-        let find = |list: &[Event]| {
-            list.iter()
-                .find(|e| e.id == b.event_id)
-                .and_then(|e| e.image.clone())
-        };
-        let pic = feed
+        let find = |list: &[Event]| list.iter().find(|e| e.id == b.event_id).cloned();
+        let event = feed
             .with(|f| f.as_ref().and_then(|f| find(&f.events)))
-            .or_else(|| ctx.extra.with(|x| find(x)))
+            .or_else(|| ctx.extra.with(|x| find(x)));
+        let pic = event
+            .as_ref()
+            .and_then(|e| e.image.clone())
             .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| b.image.clone());
-        (!pic.trim().is_empty()).then_some(pic)
+            .or_else(|| Some(b.image.clone()).filter(|p| !p.trim().is_empty()))?;
+        let href = (!b.event_id.is_empty() && event.is_some())
+            .then(|| bridge::event_href(&b.event_id));
+        Some((pic, href, b.title.clone(), b.event_id.clone()))
     });
     view! {
         <header class="hero">
-            {move || hero_pic.get().map(|src| view! { <img class="hero-pic" src=src alt="" aria-hidden="true" /> })}
+            {move || hero_card.get().map(|(src, href, title, id)| match href {
+                Some(href) => view! {
+                    <a
+                        class="hero-pic"
+                        href=href
+                        title=title.clone()
+                        aria-label=format!("Open {title}")
+                        on:click=move |_| {
+                            // Counted apart from ordinary event opens, so the admin can see how many
+                            // people the banner actually sends to the event.
+                            let path = format!("banner/{id}");
+                            spawn_local(async move { cloud::record_view(&path).await });
+                            bridge::mark_opened();
+                        }
+                    >
+                        <img src=src alt="" />
+                    </a>
+                }
+                    .into_any(),
+                None => view! { <img class="hero-pic" src=src alt="" aria-hidden="true" /> }.into_any(),
+            })}
             <canvas node_ref=canvas aria-hidden="true"></canvas>
             // A heartbeat runs through the middle of the hero: a faint trace, a soft glow and a
             // bright sweep travelling along it, so the header looks alive without moving text.

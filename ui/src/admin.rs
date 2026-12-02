@@ -61,7 +61,7 @@ fn ViewStats() -> impl IntoView {
     reload();
     view! {
         <p class="hint">
-            "What people open, counted by this site itself: one hit per app open, per tab and per event opened, with no cookies, accounts, addresses or device details recorded."
+            "What people open, counted by this site itself: one hit per app open, per tab, per event opened and per click on the start-up banner's card, with no cookies, accounts, addresses or device details recorded."
         </p>
         <div class="actions">
             {[7_i64, 30, 90]
@@ -117,6 +117,7 @@ fn view_label(path: &str) -> String {
             format!("Tab · {}", chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default())
         }
         Some(("event", id)) => format!("Event · {id}"),
+        Some(("banner", id)) => format!("Banner · {id}"),
         Some(("app", what)) => format!("App · {what}"),
         _ => path.to_string(),
     }
