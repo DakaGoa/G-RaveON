@@ -2,7 +2,7 @@
 use crate::{alerts, bridge, cloud, ctx, day, ExtLink, SaveButton, SOURCES};
 use crate::{family_of, fam_of, fmt_day, when_full};
 use leptos::{html, prelude::*, task::spawn_local};
-use rave_core::Event;
+use rave_core::{poster_full, Event};
 
 /// Calendar times: "YYYYMMDDTHHMMSSZ" for the start and end of the event.
 fn utc_range(e: &Event) -> Option<(String, String)> {
@@ -143,9 +143,11 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                 <div class="sheet-top">
                     <div class="poster" class:none={e.image.is_none()}>
                         {e.image.clone().map(|src| {
+                            // The event page has room for the biggest copy the source has.
+                            let full = poster_full(&src);
                             view! {
-                                <img class="poster-bg" src=src.clone() alt="" aria-hidden="true" />
-                                <img class="poster-img" src=src alt=format!("Flyer: {}", e.title) />
+                                <img class="poster-bg" src=full.clone() alt="" aria-hidden="true" on:error=|ev| bridge::smaller_flyer(&ev) />
+                                <img class="poster-img" src=full alt=format!("Flyer: {}", e.title) decoding="async" on:error=|ev| bridge::smaller_flyer(&ev) />
                             }
                         })}
                     </div>

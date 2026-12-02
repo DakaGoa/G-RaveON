@@ -65,6 +65,28 @@ pub struct Feed {
     pub places: std::collections::BTreeMap<String, Option<[f64; 2]>>,
 }
 
+impl Feed {
+    /// Bigger flyers where a source's list only carried the small thumbnail (goabase).
+    pub fn upgrade_images(&mut self) {
+        for e in &mut self.events {
+            if let Some(image) = &e.image {
+                e.image = Some(poster(image));
+            }
+        }
+    }
+}
+
+/// Goabase's lists link the small flyer thumbnail; the same file is served large, so ask for that.
+/// Other sources already give their biggest copy, so their links stay as they are.
+pub fn poster(url: &str) -> String {
+    url.replace("/images/flyer/medium/", "/images/flyer/large/")
+}
+
+/// The biggest copy, for a full-page poster (`large` where that is all the source has).
+pub fn poster_full(url: &str) -> String {
+    poster(url).replace("/images/flyer/large/", "/images/flyer/full/")
+}
+
 /// Supabase project behind accounts and organiser submissions (the publishable key is public by design).
 pub const SUPABASE_URL: &str = "https://iiauliygwkilczhawhjb.supabase.co";
 pub const SUPABASE_KEY: &str = "sb_publishable_0B6bwy1JTxVERdCm4BeEPQ_v-ecW6QX";

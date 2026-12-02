@@ -71,6 +71,16 @@ struct Saved {
     remind_h: u32,
 }
 
+/// Calendars saved before the bigger flyers were used still hold the small thumbnail.
+fn bigger_flyers(mut saved: Vec<Saved>) -> Vec<Saved> {
+    for s in &mut saved {
+        if let Some(image) = &s.event.image {
+            s.event.image = Some(rave_core::poster(image));
+        }
+    }
+    saved
+}
+
 /// The filter values "Save filters" and alerts remember.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
 #[serde(default)]
@@ -194,7 +204,7 @@ fn App() -> impl IntoView {
     }));
     let ctx = Ctx {
         feed: RwSignal::new(None),
-        saved: RwSignal::new(bridge::load_saved::<Vec<Saved>>().unwrap_or_default()),
+        saved: RwSignal::new(bigger_flyers(bridge::load_saved::<Vec<Saved>>().unwrap_or_default())),
         follows: RwSignal::new(bridge::load_json(alerts::FOLLOWS_KEY).unwrap_or_default()),
         searches: RwSignal::new(bridge::load_json(alerts::SEARCHES_KEY).unwrap_or_default()),
         alerts_seen: RwSignal::new(alerts::load_seen()),
@@ -248,7 +258,7 @@ fn App() -> impl IntoView {
     let _ = window_event_listener(ev::storage, move |e| match e.key().as_deref() {
         Some("graveon.session.v1") => ctx.session.set(cloud::load_session()),
         Some("graveon.saved.v1") => {
-            let v: Vec<Saved> = bridge::load_saved().unwrap_or_default();
+            let v = bigger_flyers(bridge::load_saved().unwrap_or_default());
             if saved.with_untracked(|s| *s != v) {
                 saved.set(v);
             }
@@ -967,7 +977,11 @@ fn EventCard(event: Event) -> impl IntoView {
         <article class=format!("tile f-{}", fam_of(&event))>
             <a class="open" href=href.clone() on:click=|_| bridge::mark_opened()>
                 <div class="flyer" class:none={event.image.is_none()}>
-                    {event.image.clone().map(|src| view! { <img src=src alt="" loading="lazy" decoding="async" /> })}
+                    {event.image.clone().map(|src| {
+                        view! {
+                            <img src=src alt="" loading="lazy" decoding="async" on:error=|ev| bridge::smaller_flyer(&ev) />
+                        }
+                    })}
                     <div class="stub" aria-hidden="true">
                         <b>{d}</b>
                         <span>{MONTHS[m as usize - 1]} {(y != year_now()).then(|| format!(" {y}"))}</span>

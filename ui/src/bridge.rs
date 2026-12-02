@@ -40,13 +40,22 @@ async fn invoke<T: DeserializeOwned>(cmd: &str, args: serde_json::Value) -> Resu
 pub async fn load_feed() -> Feed {
     if is_app() {
         match invoke::<Feed>("get_events", json!({})).await {
-            Ok(f) if !f.events.is_empty() => return f,
+            Ok(mut f) if !f.events.is_empty() => {
+                f.upgrade_images();
+                return f;
+            }
             Err(e) => warn(&e),
             _ => {}
         }
     }
     // Website: the feed CI refreshes every 12h. App: the bundled copy, until its first own scan lands.
-    fetch_feed("events.json").await.unwrap_or_default()
+    fetch_feed("events.json")
+        .await
+        .map(|mut f| {
+            f.upgrade_images();
+            f
+        })
+        .unwrap_or_default()
 }
 
 async fn fetch_feed(url: &str) -> Option<Feed> {
@@ -503,6 +512,23 @@ pub fn local_to_utc(wall: &str) -> Option<String> {
 pub fn after(ms: i32, f: impl FnOnce() + 'static) {
     let cb = Closure::once_into_js(f);
     let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms);
+}
+
+/// A flyer that failed to load: try the next size down (`full` -> `large` -> `medium`).
+pub fn smaller_flyer(ev: &web_sys::Event) {
+    let Some(target) = ev.target() else { return };
+    let src = js_sys::Reflect::get(&target, &"src".into())
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    let smaller = if src.contains("/flyer/full/") {
+        src.replace("/flyer/full/", "/flyer/large/")
+    } else if src.contains("/flyer/large/") {
+        src.replace("/flyer/large/", "/flyer/medium/")
+    } else {
+        return;
+    };
+    let _ = js_sys::Reflect::set(&target, &"src".into(), &smaller.into());
 }
 
 pub fn reduced_motion() -> bool {

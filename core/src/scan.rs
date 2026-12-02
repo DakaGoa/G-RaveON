@@ -723,7 +723,8 @@ async fn goabase(http: &Client, prev: &[Event]) -> Res<Vec<Event>> {
                 city: s(&p["nameTown"]),
                 genres,
                 url: web_url(&s(&p["urlPartyHtml"])).unwrap_or_default(),
-                image: p["urlImageMedium"].as_str().and_then(web_url),
+                // The list links the small thumbnail; the same flyer is also served large.
+                image: p["urlImageMedium"].as_str().and_then(web_url).map(|u| crate::poster(&u)),
                 source: "goabase".into(),
                 // Empty on a failed detail call, so the next scan retries it.
                 modified: if detail.is_ok() { modified } else { String::new() },
