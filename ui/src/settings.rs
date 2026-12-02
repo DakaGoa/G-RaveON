@@ -9,6 +9,8 @@ use leptos::{ev, prelude::*, task::spawn_local};
 pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> impl IntoView {
     let ctx = ctx();
     let open = RwSignal::new(false);
+    // On a phone that asks for reduced motion the hero would stand still; this can override it.
+    let motion = RwSignal::new(bridge::motion_on());
     // A click anywhere else closes the menu; its own clicks stop before they reach the window.
     let _ = window_event_listener(ev::click, move |_| open.set(false));
     let go = move |d: Dialog| {
@@ -40,6 +42,32 @@ pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> imp
                                             on:click=move |_| {
                                                 theme.set(value.to_string());
                                                 bridge::save_theme(value);
+                                            }
+                                        >
+                                            {label}
+                                        </button>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    </div>
+                    <div class="menu-row">
+                        <span>"Animations"</span>
+                        <div class="theme-switch inline" role="group" aria-label="Animations">
+                            {[(true, "On"), (false, "Off")]
+                                .into_iter()
+                                .map(|(value, label)| {
+                                    view! {
+                                        <button
+                                            aria-pressed=move || (motion.get() == value).to_string()
+                                            on:click=move |_| {
+                                                if motion.get_untracked() != value {
+                                                    bridge::save_motion(value);
+                                                    motion.set(value);
+                                                    // The hero's drawing loop starts once per load, so pick
+                                                    // up the new choice (and the CSS) with a reload.
+                                                    bridge::reload_page();
+                                                }
                                             }
                                         >
                                             {label}

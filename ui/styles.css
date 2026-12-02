@@ -932,9 +932,12 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
   /* The results summary already shows these totals; keep the tab bar on one line. */
   .tab .count.total { display: none; }
 }
+/* A phone that asks for less motion still gets the hero when the reader turns it on from
+   Settings → Animations: that writes data-motion="on" on <html> and lifts these two rules. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  :root:not([data-motion="on"]), :root:not([data-motion="on"]) *, :root:not([data-motion="on"]) *::before, :root:not([data-motion="on"]) *::after { animation: none !important; transition: none !important; }
 }
+:root[data-motion="off"], :root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after { animation: none !important; transition: none !important; }
 
 /* Admin page (only the admin account sees it) */
 .admin { padding-top: 28px; padding-bottom: 60px; }
@@ -999,8 +1002,9 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
   50% { box-shadow: 0 0 0 1px var(--c), 0 0 48px -4px var(--c); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tile.glow { animation: none; box-shadow: 0 0 0 1px var(--c), 0 0 30px -8px var(--c); }
+  :root:not([data-motion="on"]) .tile.glow { animation: none; box-shadow: 0 0 0 1px var(--c), 0 0 30px -8px var(--c); }
 }
+:root[data-motion="off"] .tile.glow { animation: none; box-shadow: 0 0 0 1px var(--c), 0 0 30px -8px var(--c); }
 
 /* Admin promotion switches, and the paid-spot plans in the Highlighted dialog. */
 .promo-controls { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--night); }

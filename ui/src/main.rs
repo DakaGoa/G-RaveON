@@ -194,6 +194,7 @@ fn main() {
             let _ = body.append_child(&el);
         }
     }));
+    bridge::apply_motion();
     leptos::mount::mount_to_body(App);
 }
 
@@ -611,7 +612,7 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
     let canvas = NodeRef::<leptos::html::Canvas>::new();
     Effect::new(move |_| {
         if let Some(c) = canvas.get() {
-            mandala::start(c);
+            mandala::start(c, bridge::motion_on());
         }
     });
     let scanning = RwSignal::new(false);

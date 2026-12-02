@@ -6,7 +6,7 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const POINTS: usize = 200;
 
-pub fn start(canvas: HtmlCanvasElement) {
+pub fn start(canvas: HtmlCanvasElement, animate: bool) {
     let Some(ctx) = canvas
         .get_context("2d")
         .ok()
@@ -15,7 +15,7 @@ pub fn start(canvas: HtmlCanvasElement) {
     else {
         return;
     };
-    if crate::bridge::reduced_motion() {
+    if !animate {
         draw(&canvas, &ctx, 61_000.0); // one still frame
         return;
     }

@@ -348,6 +348,41 @@ pub fn apply_theme(theme: &str) {
     }
 }
 
+const MOTION_KEY: &str = "graveon.motion.v1";
+
+/// Phones with "Remove animations" turned on report reduced motion, which stops the hero and the
+/// glowing cards. The Settings switch can override that; without a choice the system wins.
+pub fn motion_on() -> bool {
+    match load_json::<String>(MOTION_KEY).as_deref() {
+        Some("on") => true,
+        Some("off") => false,
+        _ => !reduced_motion(),
+    }
+}
+
+pub fn save_motion(on: bool) {
+    store_json(MOTION_KEY, &if on { "on" } else { "off" });
+    apply_motion();
+}
+
+/// Puts the choice on <html>, so the stylesheet can allow or stop animations without a re-render.
+pub fn apply_motion() {
+    let Some(doc) = window().document() else { return };
+    let Some(root) = doc.document_element() else { return };
+    match load_json::<String>(MOTION_KEY).as_deref() {
+        Some(v @ ("on" | "off")) => {
+            let _ = root.set_attribute("data-motion", v);
+        }
+        _ => {
+            let _ = root.remove_attribute("data-motion");
+        }
+    }
+}
+
+pub fn reload_page() {
+    let _ = window().location().reload();
+}
+
 fn js_err(e: JsValue) -> String {
     e.as_string().unwrap_or_else(|| format!("{e:?}"))
 }
