@@ -906,3 +906,6 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
 .plan p { grid-column: 1 / -1; margin: 0; color: var(--mute); font-size: 0.88rem; }
 .plan .button { grid-column: 1 / -1; justify-self: start; margin-top: 4px; }
 .menu-note { margin-left: auto; color: var(--mute); font-size: 0.78rem; }
+
+/* The start-up banner sits at the top of the admin's paid-spot list. */
+.admin-item.banner-item { border-left: 3px solid var(--psytrance); }

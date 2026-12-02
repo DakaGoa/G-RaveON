@@ -368,32 +368,52 @@ fn EventsEditor() -> impl IntoView {
 #[component]
 fn PromotedEvents() -> impl IntoView {
     let ctx = ctx();
+    // Every promotion in the database, with its event when the feed still has it. A hidden (or since
+    // removed) event keeps its listed row, shown by id, so its paid spot can always be cleared.
     let promoted = Memo::new(move |_| {
         let promos = ctx.promos.get();
-        let mut list: Vec<(Event, cloud::Promotion)> = ctx
-            .feed
-            .with(|f| {
-                f.as_ref()
-                    .map(|f| {
-                        f.events
-                            .iter()
-                            .filter_map(|e| promos.get(&e.id).map(|p| (e.clone(), *p)))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            });
+        let events = ctx.feed.with(|f| f.as_ref().map(|f| f.events.clone()).unwrap_or_default());
+        let mut list: Vec<(String, Option<Event>, cloud::Promotion)> = promos
+            .into_iter()
+            .map(|(id, promo)| {
+                let event = events.iter().find(|e| e.id == id).cloned();
+                (id, event, promo)
+            })
+            .collect();
+        let today = bridge::today();
         list.sort_by(|a, b| {
-            (!a.1.featured, &a.0.start).cmp(&(!b.1.featured, &b.0.start))
+            let key = |r: &(String, Option<Event>, cloud::Promotion)| {
+                (
+                    !r.2.active(&today),
+                    !r.2.featured,
+                    r.1.as_ref().map(|e| e.start.clone()).unwrap_or_default(),
+                )
+            };
+            key(a).cmp(&key(b))
         });
         list
     });
+    // The start-up banner is its own paid spot, so it can also be ended from this list.
+    let clear_banner = Callback::new(move |_: ()| {
+        let mut b = ctx.banner.get_untracked().unwrap_or_default();
+        b.active = false;
+        b.event_id.clear();
+        spawn_local(async move {
+            match cloud::save_banner(ctx, &b).await {
+                Ok(()) => {
+                    ctx.banner.set(Some(b));
+                    ctx.promo_open.set(false);
+                    ctx.toast.set(Some("Start-up banner cleared. It stays saved for later.".into()));
+                }
+                Err(e) => ctx.toast.set(Some(e.to_string())),
+            }
+        });
+    });
     let clear = Callback::new(move |id: String| {
         spawn_local(async move {
-            match cloud::admin_set_promotion(ctx, &id, false, false).await {
+            match cloud::admin_set_promotion(ctx, &id, false, false, None).await {
                 Ok(()) => {
-                    ctx.promos.update(|m| {
-                        m.remove(&id);
-                    });
+                    ctx.promos.set(cloud::promotions().await);
                     ctx.toast.set(Some("Spot cleared: the event is back to normal.".into()));
                 }
                 Err(e) => ctx.toast.set(Some(e.to_string())),
@@ -403,20 +423,83 @@ fn PromotedEvents() -> impl IntoView {
     view! {
         <h3>"Promoted events"</h3>
         <Show
-            when=move || !promoted.with(|p| p.is_empty())
-            fallback=|| view! { <p class="empty">"No highlighted or glowing events right now."</p> }
+            when=move || {
+                ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active))
+                    || !promoted.with(|p| p.is_empty())
+            }
+            fallback=|| view! { <p class="empty">"No paid spots are live right now."</p> }
         >
+            <Show when=move || ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active))>
+                {move || {
+                    ctx.banner
+                        .get()
+                        .filter(|b| b.active)
+                        .map(|b| {
+                            view! {
+                                <ul class="admin-list">
+                                    <li class="admin-item banner-item">
+                                        <div class="admin-item-head">
+                                            <strong>{format!("Start-up banner — {}", b.title)}</strong>
+                                            <span class="place">{b.subtitle.clone()}</span>
+                                            <span class="status approved">"Banner"</span>
+                                            {(!b.event_id.is_empty())
+                                                .then(|| {
+                                                    view! {
+                                                        <span class="place"><code>{b.event_id.clone()}</code></span>
+                                                    }
+                                                })}
+                                        </div>
+                                        <div class="actions">
+                                            <button class="ghost" on:click=move |_| clear_banner.run(())>"Clear banner"</button>
+                                        </div>
+                                    </li>
+                                </ul>
+                            }
+                        })
+                }}
+            </Show>
             <ul class="admin-list">
-                <For each=move || promoted.get() key=|(e, p): &(Event, cloud::Promotion)| format!("{}:{}{}", e.id, p.featured, p.glow) let:row>
+                <For
+                    each=move || promoted.get()
+                    key=|(id, _, p): &(String, Option<Event>, cloud::Promotion)| format!("{id}:{}{}", p.featured, p.glow)
+                    let:row
+                >
                     {
-                        let (event, promo) = row;
-                        let id = event.id.clone();
+                        let (id, event, promo) = row;
+                        let today = bridge::today();
+                        let ends = if promo.until.is_empty() {
+                            "No end date".to_string()
+                        } else if promo.active(&today) {
+                            format!("Until {}", promo.until)
+                        } else {
+                            format!("Ended {}", promo.until)
+                        };
+                        let class = event
+                            .as_ref()
+                            .map(|e| format!("admin-item hit f-{}", crate::fam_of(e)))
+                            .unwrap_or_else(|| "admin-item".to_string());
                         view! {
-                            <li class=format!("admin-item hit f-{}", crate::fam_of(&event))>
+                            <li class=class>
                                 <div class="admin-item-head">
-                                    <strong>{event.title.clone()}</strong>
-                                    <span class="when">{when(&event)}</span>
-                                    <span class="place">{place(&event)}</span>
+                                    {match event {
+                                        Some(e) => {
+                                            view! {
+                                                <strong>{e.title.clone()}</strong>
+                                                <span class="when">{when(&e)}</span>
+                                                <span class="place">{place(&e)}</span>
+                                                <span class="place">{ends.clone()}</span>
+                                            }
+                                                .into_any()
+                                        }
+                                        None => {
+                                            view! {
+                                                <strong><code>{id.clone()}</code></strong>
+                                                <span class="place">"Not in the feed (hidden, or no longer listed)"</span>
+                                                <span class="place">{ends.clone()}</span>
+                                            }
+                                                .into_any()
+                                        }
+                                    }}
                                     {promo.featured.then(|| view! { <span class="status approved">"Highlighted"</span> })}
                                     {promo.glow.then(|| view! { <span class="status pending">"Glowing"</span> })}
                                 </div>
@@ -475,19 +558,25 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
     let banner_on = Signal::derive(move || {
         ctx.banner.with(|b| b.as_ref().is_some_and(|b| b.active && b.event_id == id_for_banner))
     });
-    let promo = Signal::derive(move || ctx.promos.with(|m| m.get(&id_for_promo).copied().unwrap_or_default()));
-    let set_promo = Callback::new(move |(featured, glow): (bool, bool)| {
+    let promo = Signal::derive(move || ctx.promos.with(|m| m.get(&id_for_promo).cloned().unwrap_or_default()));
+    let until = RwSignal::new(promo.get_untracked().until.clone());
+    // The date is stored with the spot, so keep the field in step with what the database has
+    // (clearing a spot drops the row, and with it the date).
+    Effect::new(move |_| until.set(promo.get().until.clone()));
+    let spot_on = Signal::derive(move || {
+        let p = promo.get();
+        p.featured || p.glow
+    });
+    let set_promo = Callback::new(move |(featured, glow, ends): (bool, bool, String)| {
         let id = id_for_set.clone();
         spawn_local(async move {
-            match cloud::admin_set_promotion(ctx, &id, featured, glow).await {
+            let ends = ends.trim().to_string();
+            let ends = if ends.is_empty() { None } else { Some(ends) };
+            match cloud::admin_set_promotion(ctx, &id, featured, glow, ends.as_deref()).await {
                 Ok(()) => {
-                    ctx.promos.update(|m| {
-                        if featured || glow {
-                            m.insert(id.clone(), cloud::Promotion { featured, glow });
-                        } else {
-                            m.remove(&id);
-                        }
-                    });
+                    // The database also cleared any previous highlight, so reload every row rather
+                    // than patching this one.
+                    ctx.promos.set(cloud::promotions().await);
                     ctx.toast.set(Some(
                         if featured {
                             "Highlighted: it's first in the list now."
@@ -583,7 +672,7 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                         prop:checked=move || promo.get().featured
                         on:change=move |ev| {
                             let on = event_target_checked(&ev);
-                            set_promo.run((on, promo.get_untracked().glow));
+                            set_promo.run((on, promo.get_untracked().glow, until.get_untracked()));
                         }
                     />
                     "Highlighted: first in the list, in a card twice the size"
@@ -594,12 +683,38 @@ fn EventEditor(event: Event, on_close: Callback<()>, #[prop(optional)] on_saved:
                         prop:checked=move || promo.get().glow
                         on:change=move |ev| {
                             let on = event_target_checked(&ev);
-                            set_promo.run((promo.get_untracked().featured, on));
+                            set_promo.run((promo.get_untracked().featured, on, until.get_untracked()));
                         }
                     />
                     "Glowing card"
                 </label>
-                <p class="hint">"These three apply immediately, without Save. Only one event is highlighted at a time."</p>
+                <label class="field">
+                    <span>
+                        {move || {
+                            if spot_on.get() {
+                                "Show until (optional, last day)"
+                            } else {
+                                "Show until (switch a spot on first)"
+                            }
+                        }}
+                    </span>
+                    <input
+                        type="date"
+                        disabled=move || !spot_on.get()
+                        prop:value=move || until.get()
+                        on:change=move |ev| {
+                            let day = event_target_value(&ev);
+                            until.set(day.clone());
+                            let p = promo.get_untracked();
+                            if p.featured || p.glow {
+                                set_promo.run((p.featured, p.glow, day));
+                            }
+                        }
+                    />
+                </label>
+                <p class="hint">
+                    "These three apply immediately, without Save. Only one event is highlighted at a time. Without an end date a spot runs until you clear it."
+                </p>
             </div>
         </div>
         {move || message.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}

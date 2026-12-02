@@ -418,15 +418,24 @@ pub async fn save_banner(ctx: Ctx, b: &Banner) -> Result<(), ApiError> {
 
 // ---- Paid promotion: an event highlighted at the top of the list, glowing, or both ----
 
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
+#[derive(Clone, PartialEq, Default, Debug)]
 pub struct Promotion {
     pub featured: bool,
     pub glow: bool,
+    /// Last day it shows ("YYYY-MM-DD"); empty means it runs until cleared.
+    pub until: String,
+}
+
+impl Promotion {
+    /// A paid spot stops by itself the day after its end date.
+    pub fn active(&self, today: &str) -> bool {
+        self.until.is_empty() || self.until.as_str() >= today
+    }
 }
 
 /// Which events are promoted (public data: the admin sets it, everyone sees it).
 pub async fn promotions() -> HashMap<String, Promotion> {
-    call("GET", "/rest/v1/promotions?select=event_id,featured,glow", None, None, None)
+    call("GET", "/rest/v1/promotions?select=event_id,featured,glow,until_date", None, None, None)
         .await
         .ok()
         .as_ref()
@@ -440,6 +449,7 @@ pub async fn promotions() -> HashMap<String, Promotion> {
                 Promotion {
                     featured: r["featured"].as_bool().unwrap_or(false),
                     glow: r["glow"].as_bool().unwrap_or(false),
+                    until: r["until_date"].as_str().unwrap_or_default().into(),
                 },
             ))
         })
@@ -447,11 +457,18 @@ pub async fn promotions() -> HashMap<String, Promotion> {
 }
 
 /// Admin only: highlight (one event at a time), glow, or drop the promotion entirely.
-pub async fn admin_set_promotion(ctx: Ctx, event_id: &str, featured: bool, glow: bool) -> Result<(), ApiError> {
+/// `until` is the last day it shows ("YYYY-MM-DD"), or None to run until cleared.
+pub async fn admin_set_promotion(
+    ctx: Ctx,
+    event_id: &str,
+    featured: bool,
+    glow: bool,
+    until: Option<&str>,
+) -> Result<(), ApiError> {
     admin_call(
         ctx,
         "admin_set_promotion",
-        json!({ "ev_id": event_id, "ev_featured": featured, "ev_glow": glow }),
+        json!({ "ev_id": event_id, "ev_featured": featured, "ev_glow": glow, "ev_until": until }),
     )
     .await
     .map(|_| ())

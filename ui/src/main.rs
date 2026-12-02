@@ -773,10 +773,11 @@ fn Browse(kind: Kind) -> impl IntoView {
     // A paid highlight goes first (even when its date is later), in the big card, then the soonest.
     let page = move || {
         let promos = ctx.promos.get();
+        let today = bridge::today();
         let (mut first, rest): (Vec<Event>, Vec<Event>) = shown
             .get()
             .into_iter()
-            .partition(|e| promos.get(&e.id).is_some_and(|p| p.featured));
+            .partition(|e| promos.get(&e.id).is_some_and(|p| p.featured && p.active(&today)));
         first.extend(rest.into_iter().take(limit.get().saturating_sub(first.len())));
         first
     };
@@ -992,9 +993,14 @@ fn EventCard(event: Event) -> impl IntoView {
     let href = bridge::event_href(&event.id);
     let point = event.lat.zip(event.lon);
     let distance = move || ctx.here.get().zip(point).map(|(h, p)| format!(" ({:.0} km)", km(h, p)));
+    // A paid spot that reached its end date stops showing (the admin list keeps the row).
     let promo = {
         let id = event.id.clone();
-        Signal::derive(move || ctx.promos.with(|m| m.get(&id).copied().unwrap_or_default()))
+        let today = bridge::today();
+        Signal::derive(move || {
+            let p = ctx.promos.with(|m| m.get(&id).cloned().unwrap_or_default());
+            if p.active(&today) { p } else { cloud::Promotion::default() }
+        })
     };
     view! {
         <article
