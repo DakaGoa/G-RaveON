@@ -3,7 +3,6 @@ mod admin;
 mod alerts;
 mod bridge;
 mod cloud;
-mod mandala;
 mod map;
 mod pages;
 mod settings;
@@ -427,6 +426,8 @@ fn App() -> impl IntoView {
     };
 
     view! {
+        // The brain and its stem of light: fixed behind the page, hanging under the heartbeat.
+        <div class="spine-art" aria-hidden="true"><img src="spine-neural.webp" alt="" /></div>
         <Hero theme=theme />
         <Show when=move || on_admin.get() fallback=move || view! {
             <nav class="tabs" role="tablist" aria-label="Sections">
@@ -613,14 +614,6 @@ fn TabButton(me: Tab, label: &'static str, count: Signal<usize>) -> impl IntoVie
 fn Hero(theme: RwSignal<String>) -> impl IntoView {
     let ctx = ctx();
     let feed = ctx.feed;
-    let canvas = NodeRef::<leptos::html::Canvas>::new();
-    let motion = bridge::motion();
-    Effect::new(move |_| {
-        if let Some(c) = canvas.get() {
-            // The Settings choice is reactive, so the loop starts or stops in place.
-            mandala::start(c, motion.get());
-        }
-    });
     let scanning = RwSignal::new(false);
     let scan = move |_| {
         scanning.set(true);
@@ -687,7 +680,13 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
                     .into_any(),
                 None => view! { <img class="hero-pic" src=src alt="" aria-hidden="true" /> }.into_any(),
             })}
-            <canvas node_ref=canvas aria-hidden="true"></canvas>
+            // The neon Earth in headphones: the hero's one loud element, turning under the heartbeat
+            // with two arcs sweeping round it. Decoration, so screen readers skip it.
+            <div class="globe" aria-hidden="true">
+                <img class="hero-globe" src="hero-globe.webp" alt="" />
+                <span class="globe-orbit"></span>
+                <span class="globe-sat"></span>
+            </div>
             // A heartbeat runs through the middle of the hero: a faint trace, a soft glow and a
             // bright sweep travelling along it, so the header looks alive without moving text.
             <div class="heartbeat" aria-hidden="true">
@@ -697,6 +696,8 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
                     <path class="hb-beat" d=HEARTBEAT />
                 </svg>
             </div>
+            // The poster and the heartbeat open the page; this names what they start.
+            <p class="hero-journey">"Starting point of an inner journey"</p>
             <div class="top-bar">
                 <Show when=move || ctx.is_admin.get()>
                     <a class="pill admin-link" href="#admin" title="Review submissions and edit events">
