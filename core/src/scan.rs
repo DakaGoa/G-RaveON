@@ -41,8 +41,16 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
     // Events from an older feed format lack the newer fields, so don't reuse them.
     let reusable: &[Event] = if prev.version == FEED_VERSION { &prev.events } else { &[] };
 
+    // Sources whose scan genuinely finished (no failed request): only those may cancel a night.
+    let mut complete: HashSet<String> = HashSet::new();
+    // Ids a source listed this time, which clears an older cancellation.
+    let mut listed: HashSet<String> = HashSet::new();
     let mut events = match goabase(&http, reusable).await {
-        Ok(v) => v,
+        Ok(v) => {
+            complete.insert("goabase".into());
+            listed.extend(v.iter().map(|e| e.id.clone()));
+            v
+        }
         Err(e) => {
             eprintln!("goabase scan failed: {e}");
             keep("goabase")
@@ -66,7 +74,11 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
             _ => skiddle(&http, key).await,
         };
         match got {
-            Ok(v) => events.extend(v),
+            Ok(v) => {
+                complete.insert(source.to_string());
+                listed.extend(v.iter().map(|e| e.id.clone()));
+                events.extend(v);
+            }
             Err(e) => {
                 eprintln!("{source} scan failed: {e}");
                 events.extend(keep(source));
@@ -87,9 +99,13 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
         };
         match pages {
             Ok(pages) => {
-                let (found, skip) = crawl(&http, source, pages, reusable, &skipped_before, &today).await;
+                let (found, skip, done) = crawl(&http, source, pages, reusable, &skipped_before, &today).await;
+                listed.extend(found.iter().map(|e| e.id.clone()));
                 events.extend(found);
                 skipped.extend(skip);
+                if done {
+                    complete.insert(source.to_string());
+                }
             }
             Err(e) => {
                 eprintln!("{source} scan failed: {e}");
@@ -103,9 +119,9 @@ pub async fn scan(prev: &Feed, keys: Keys<'_>) -> Feed {
     let mut seen = HashSet::new();
     events.retain(|e| seen.insert(e.id.clone()));
     let mut events = merge_duplicates(events);
-    // A night a source dropped since the last scan is cancelled, not silently gone.
+    // A night a source fully re-read and dropped since the last scan is cancelled, not silently gone.
     if prev.version == FEED_VERSION {
-        crate::carry_cancelled(&prev.events, &mut events, &today);
+        crate::carry_cancelled(&prev.events, &mut events, &today, &complete, &listed);
     }
     let mut places = prev.places.clone();
     geocode(&http, &mut events, &mut places).await;
@@ -316,7 +332,8 @@ async fn urbanbug_pages(http: &Client) -> Res<Vec<Page>> {
 }
 
 /// Reads each page's event, reusing unchanged ones from `prev` and skipping pages known to hold nothing.
-/// Returns the events and the "url|lastmod" keys of pages without an upcoming electronic event.
+/// Returns the events, the "url|lastmod" keys of pages without an upcoming electronic event, and
+/// whether every page could actually be read (a failed page means the source may not have answered).
 async fn crawl(
     http: &Client,
     source: &str,
@@ -324,7 +341,7 @@ async fn crawl(
     prev: &[Event],
     skipped: &HashSet<&str>,
     today: &str,
-) -> (Vec<Event>, Vec<String>) {
+) -> (Vec<Event>, Vec<String>, bool) {
     let known: HashMap<&str, &Event> = prev.iter().filter(|e| e.source == source).map(|e| (e.url.as_str(), e)).collect();
     let known = &known;
     let results = stream::iter(pages)
@@ -352,14 +369,16 @@ async fn crawl(
         .await;
     let mut events = Vec::new();
     let mut skip = Vec::new();
+    let mut complete = true;
     for r in results {
         match r {
             Ok(e) => events.push(e),
             Err(Some(k)) => skip.push(k),
-            Err(None) => {}
+            // Network trouble: the page may still list its event, so this source isn't authoritative.
+            Err(None) => complete = false,
         }
     }
-    (events, skip)
+    (events, skip, complete)
 }
 
 /// A schema.org MusicEvent / Festival object -> Event, if its genres are electronic (not a concert).

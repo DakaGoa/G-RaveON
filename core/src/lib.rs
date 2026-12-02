@@ -56,17 +56,29 @@ pub struct Event {
 pub const FEED_VERSION: u32 = 3;
 
 /// A source that listed an event before and dropped it now has cancelled it: keep it, marked
-/// cancelled, so the site never promises a night that no longer happens. Only sources that answered
-/// this scan count: one that returned nothing may just be unreachable from this machine.
-pub fn carry_cancelled(previous: &[Event], fresh: &mut Vec<Event>, today: &str) {
-    let seen: std::collections::HashSet<String> = fresh.iter().map(|e| e.source.clone()).collect();
+/// cancelled, so the site never promises a night that no longer happens. Only a source whose scan
+/// genuinely succeeded counts (`complete`): a source that was unreachable, or one of whose pages
+/// failed, may simply not have answered about that night.
+pub fn carry_cancelled(
+    previous: &[Event],
+    fresh: &mut Vec<Event>,
+    today: &str,
+    complete: &std::collections::HashSet<String>,
+    listed: &std::collections::HashSet<String>,
+) {
+    // A source that lists it again clears the old flag (a night can come back after a failed read).
+    for e in fresh.iter_mut() {
+        if listed.contains(&e.id) {
+            e.cancelled = false;
+        }
+    }
     for old in previous {
         // Organisers' own submissions reach the site through the backend, not this scan.
-        if old.source.is_empty() || old.source == "community" || !seen.contains(old.source.as_str()) {
+        if old.source.is_empty() || old.source == "community" || !complete.contains(old.source.as_str()) {
             continue;
         }
         let last = old.end.as_deref().unwrap_or(&old.start).get(..10).unwrap_or("");
-        if old.cancelled || last < today || fresh.iter().any(|e| e.id == old.id) {
+        if last < today || fresh.iter().any(|e| e.id == old.id) {
             continue;
         }
         let mut gone = old.clone();
@@ -362,15 +374,37 @@ mod tests {
             cancelled: false,
         };
         let previous = vec![ev("urbanbug", "a", "2026-12-05"), ev("goabase", "b", "2026-12-05")];
-        // urbanbug answered this scan, goabase did not (so its events only kept, never cancelled).
+        let mut ok = std::collections::HashSet::new();
+        ok.insert("urbanbug".to_string());
+        // urbanbug's scan fully succeeded and it no longer lists "a": that night is cancelled.
         let mut fresh = vec![ev("urbanbug", "c", "2026-12-06")];
-        carry_cancelled(&previous, &mut fresh, "2026-12-02");
+        let listed = std::collections::HashSet::from(["urbanbug:c".to_string()]);
+        carry_cancelled(&previous, &mut fresh, "2026-12-02", &ok, &listed);
         assert_eq!(fresh.len(), 2);
         assert!(fresh.iter().any(|e| e.id == "urbanbug:a" && e.cancelled));
+        // goabase did not answer completely, so its missing night is left alone.
         assert!(fresh.iter().all(|e| e.id != "goabase:b"));
+        // One failed page marks the source incomplete, and nothing is cancelled.
+        let mut partial = vec![ev("urbanbug", "c", "2026-12-06")];
+        carry_cancelled(
+            &previous,
+            &mut partial,
+            "2026-12-02",
+            &std::collections::HashSet::new(),
+            &listed,
+        );
+        assert_eq!(partial.len(), 1);
+        // Listed again: the old flag is cleared.
+        let mut back = ev("urbanbug", "a", "2026-12-05");
+        back.cancelled = true;
+        let mut again = vec![back];
+        let back_listed = std::collections::HashSet::from(["urbanbug:a".to_string()]);
+        carry_cancelled(&previous, &mut again, "2026-12-02", &ok, &back_listed);
+        assert_eq!(again.len(), 1);
+        assert!(!again[0].cancelled);
         // A night that has already passed is not carried forward.
         let mut later = vec![ev("urbanbug", "c", "2026-12-06")];
-        carry_cancelled(&previous, &mut later, "2026-12-10");
+        carry_cancelled(&previous, &mut later, "2026-12-10", &ok, &listed);
         assert_eq!(later.len(), 1);
     }
 
