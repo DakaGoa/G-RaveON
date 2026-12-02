@@ -141,7 +141,7 @@ fn VenueClaims() -> impl IntoView {
     };
     view! {
         <p class="hint">
-            "A club claiming its venue page. Approving shows its name and website on the page; the venue's own details are still corrected from Edit events, where each night carries its address."
+            "A club claiming its venue page. Approving shows its name and website on the page; an approval can be undone here at any time, and the venue's own details are still corrected from Edit events, where each night carries its address."
         </p>
         {move || match rows.get() {
             None => view! { <p class="hint">"Loading…"</p> }.into_any(),
@@ -164,13 +164,34 @@ fn VenueClaims() -> impl IntoView {
                                         <p class="pre">{c.note.clone()}</p>
                                         <p class="hint">{format!("{} · {}", c.name, c.website)}</p>
                                         <div class="actions">
-                                            {(!done)
-                                                .then(|| {
-                                                    view! {
-                                                        <button class="ghost" on:click=move |_| set(id, "approved")>"Approve"</button>
-                                                        <button class="ghost" on:click=move |_| set(id, "rejected")>"Reject"</button>
-                                                    }
-                                                })}
+                                            {
+                                                let pending = c.status == "pending";
+                                                let rejected = c.status == "rejected";
+                                                view! {
+                                                    {(!done)
+                                                        .then(|| {
+                                                            view! {
+                                                                <button class="ghost" on:click=move |_| set(id, "approved")>"Approve"</button>
+                                                            }
+                                                        })}
+                                                    {(!rejected)
+                                                        .then(|| {
+                                                            view! {
+                                                                <button class="ghost" on:click=move |_| set(id, "rejected")>
+                                                                    {if done { "Undo approval" } else { "Reject" }}
+                                                                </button>
+                                                            }
+                                                        })}
+                                                    {(!pending)
+                                                        .then(|| {
+                                                            view! {
+                                                                <button class="ghost" on:click=move |_| set(id, "pending")>
+                                                                    "Back to review"
+                                                                </button>
+                                                            }
+                                                        })}
+                                                }
+                                            }
                                         </div>
                                     </li>
                                 }
