@@ -172,8 +172,11 @@ pub const FAMILIES: [&str; 4] = ["Techno", "House", "Trance", "Psytrance"];
 pub const GENRES: &[(&str, &str, &[&str])] = &[
     ("Techno", "Techno", &["techno"]),
     ("Hard Techno", "Techno", &["hard techno", "hardtechno", "hard-techno"]),
+    ("Hardstyle", "Techno", &["hardstyle", "hard style", "hard-style"]),
+    ("Hardcore", "Techno", &["hardcore", "hard core", "hard-core"]),
     ("Melodic Techno", "Techno", &["melodic techno"]),
     ("Minimal Techno", "Techno", &["minimal techno"]),
+    ("Minimal", "Techno", &["minimal"]),
     ("Acid Techno", "Techno", &["acid techno"]),
     ("Industrial Techno", "Techno", &["industrial techno"]),
     ("Peak Time Techno", "Techno", &["peak time", "peaktime", "peak-time"]),
@@ -211,6 +214,8 @@ pub const GENRES: &[(&str, &str, &[&str])] = &[
     ("Progressive Trance", "Trance", &["progressive trance"]),
     ("Hard Trance", "Trance", &["hard trance"]),
     ("Vocal Trance", "Trance", &["vocal trance"]),
+    ("Emotional Trance", "Trance", &["emotional trance"]),
+    ("Euro Trance", "Trance", &["euro trance", "eurotrance", "euro-trance"]),
     ("Tech Trance", "Trance", &["tech trance", "techtrance"]),
     ("Balearic Trance", "Trance", &["balearic trance", "balearic"]),
     ("Neo Trance", "Trance", &["neo trance", "neotrance"]),
@@ -222,6 +227,7 @@ pub const GENRES: &[(&str, &str, &[&str])] = &[
     ("Forest Psy", "Psytrance", &["forest"]),
     ("Dark Psy", "Psytrance", &["dark psy", "darkpsy", "dark psytrance", "darkpsytrance", "darkprog"]),
     ("Hi-Tech", "Psytrance", &["hi-tech", "hitech", "hi tech"]),
+    ("PsyTech", "Psytrance", &["psytech", "psy-tech", "psy tech"]),
     ("Zenonesque", "Psytrance", &["zenonesque"]),
     ("Twilight Psy", "Psytrance", &["twilight psy", "twilight full on", "twilight full-on"]),
     ("Suomi Psy", "Psytrance", &["suomi"]),
@@ -233,8 +239,20 @@ pub const GENRES: &[(&str, &str, &[&str])] = &[
 /// Genres (plus their families) mentioned in `text`, in table order.
 pub fn classify(text: &str) -> Vec<String> {
     let t = text.to_lowercase();
+    // "Minimal Techno" and "Minimal House" already name the minimal side of an event precisely,
+    // so the plain "Minimal" entry only answers for events that name neither of them.
+    let named = |genre: &str| {
+        GENRES
+            .iter()
+            .find(|(g, ..)| *g == genre)
+            .is_some_and(|(_, _, keys)| keys.iter().any(|k| has_word(&t, k)))
+    };
+    let minimal_named = named("Minimal Techno") || named("Minimal House");
     let mut out = Vec::new();
     for (genre, family, keys) in GENRES {
+        if *genre == "Minimal" && minimal_named {
+            continue;
+        }
         if keys.iter().any(|k| has_word(&t, k)) {
             add_genre(&mut out, genre, family);
         }
@@ -374,6 +392,15 @@ mod tests {
         assert_eq!(classify("HARD TECHNO night"), ["Techno", "Hard Techno"]);
         assert_eq!(classify("Forest & Dark Psy gathering"), ["Psytrance", "Forest Psy", "Dark Psy"]);
         assert_eq!(classify("Afro House sunset"), ["Afro House", "House"]);
+        assert_eq!(classify("Emotional Trance night"), ["Trance", "Emotional Trance"]);
+        assert_eq!(classify("Euro Trance all night"), ["Trance", "Euro Trance"]);
+        assert_eq!(classify("HARDSTYLE marathon"), ["Hardstyle", "Techno"]);
+        assert_eq!(classify("Hardcore sweatbox"), ["Hardcore", "Techno"]);
+        assert_eq!(classify("PsyTech session"), ["PsyTech", "Psytrance"]);
+        assert_eq!(classify("Minimal night"), ["Minimal", "Techno"]);
+        // The plain "Minimal" tag stays off events that already name minimal techno or house.
+        assert_eq!(classify("Minimal Techno night"), ["Techno", "Minimal Techno"]);
+        assert_eq!(classify("Minimal House night"), ["Minimal House", "House"]);
     }
 
     #[test]

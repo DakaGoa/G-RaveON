@@ -5,6 +5,8 @@ Find techno, house, trance and psytrance parties and festivals worldwide. One Ru
 - a **Windows app** and an **Android app** (Tauri 2), and
 - a **website** (the same Leptos UI compiled to WASM).
 
+**Android:** [download the latest APK](https://github.com/DakaGoa/G-RaveON/releases/latest/download/G-RaveON-android-arm64.apk) (arm64).
+
 Two tabs, **Parties** and **Festivals**, can be filtered by date, genre (Hard Techno, Melodic Techno, Afro House, Deep House, Progressive House, Goa Trance, Forest Psy, Dark Psy and more) and country. **My calendar** holds the events you save, each with its own reminder.
 
 ## Features
@@ -107,6 +109,13 @@ cargo tauri dev                                                          # Windo
 ```powershell
 cargo tauri build --bundles nsis                         # Windows installer, in target/release/bundle/nsis
 cargo tauri android build --apk --target aarch64         # Android APK (needs NDK_HOME)
+```
+
+The build leaves the APK unsigned: align and sign it with the key the installed versions use (`apksigner` and the debug keystore work for now), then upload it under the fixed name the README and the About screen link to, so `/releases/latest/download/` keeps working:
+
+```powershell
+cp builds/G-RaveON_0.7.0_arm64.apk G-RaveON-android-arm64.apk
+gh release upload v0.7.0 G-RaveON-android-arm64.apk
 ```
 
 The website deploys to GitHub Pages through `.github/workflows/scan-and-deploy.yml` every 12h. Turn on Pages with "GitHub Actions" as the source.

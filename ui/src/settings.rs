@@ -4,6 +4,10 @@ use crate::account::{DialogShell, FlyerField};
 use crate::{bridge, cloud, ctx, Dialog};
 use leptos::{ev, prelude::*, task::spawn_local};
 
+/// The newest Android APK. Every release uploads it under this fixed name, so the link never changes.
+const ANDROID_APK: &str =
+    "https://github.com/DakaGoa/G-RaveON/releases/latest/download/G-RaveON-android-arm64.apk";
+
 /// The dropdown itself. Lives in the top bar, so it replaces the separate theme and install pills.
 #[component]
 pub fn SettingsMenu(theme: RwSignal<String>, installable: RwSignal<bool>) -> impl IntoView {
@@ -224,6 +228,13 @@ pub fn AboutDialog() -> impl IntoView {
             </p>
             <p class="hint">
                 "G-RaveON works in the browser, as an installable app from Settings, and as a Windows and Android app. Events you save stay on your device and sync with your account."
+            </p>
+            <p class="hint">
+                "The Android app is a free download: "
+                <a class="link" href=ANDROID_APK target="_blank" rel="noopener">
+                    "get the latest APK"
+                </a>
+                " (arm64). The Windows installer is on the same releases page."
             </p>
             <h3>"Advertising"</h3>
             <p class="hint">

@@ -201,8 +201,8 @@ button { cursor: pointer; }
       0 0 64px color-mix(in oklab, var(--house) 34%, transparent);
   }
 }
-/* The sun behind the line: a hot disc where the words centre, under them (a negative z-index inside
-   the line's own stacking context), with slow rays and a halo that breathes. */
+/* The sun behind the line: a hot disc under the words (a negative z-index inside the line's own
+   stacking context), sitting 1cm below the line's centre, with slow rays and a halo that breathes. */
 .journey-sun {
   position: absolute;
   z-index: -1;
@@ -210,7 +210,7 @@ button { cursor: pointer; }
   top: 50%;
   width: 8rem;
   aspect-ratio: 1;
-  translate: -50% -50%;
+  translate: -50% calc(-50% + 1cm);
   border-radius: 50%;
   pointer-events: none;
   background: radial-gradient(
@@ -1234,16 +1234,22 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
   .hero { min-height: 620px; }
   /* Under the heartbeat and the brain, just above the headline. */
   .hero-journey { top: 356px; max-width: 13rem; }
-  /* A phone's line is narrower, so its sun shrinks with it. */
-  .journey-sun { width: 6.4rem; }
+  /* A phone's window is too narrow for the sun, so it is left off there and only shows from a
+     tablet or a wide desktop window up. */
+  .journey-sun { display: none; }
   .hero-pic {
     position: absolute;
     top: calc(62px + env(safe-area-inset-top));
     right: var(--gutter);
     margin: 0;
   }
-  /* Off the 50% line, so growing the header for the brain does not drag the trace down with it. */
-  .heartbeat { top: calc(var(--hb-mid) - 42px); height: 84px; translate: 0; opacity: 0.45; }
+  /* Off the 50% line, so growing the header for the brain does not drag the trace down with it.
+     The globe and the brain both cross this band, so on a phone the trace paints over them and
+     is drawn stronger: it stays visible instead of being hidden by the artwork. */
+  .heartbeat { top: calc(var(--hb-mid) - 42px); height: 84px; translate: 0; opacity: 1; z-index: 2; }
+  .heartbeat .hb-line { stroke-width: 2.2; opacity: 0.75; }
+  .heartbeat .hb-glow { stroke-width: 10; opacity: 0.4; }
+  .heartbeat .hb-beat { stroke-width: 3; }
   .spine-art {
     top: calc(var(--hb-mid) + 24px);
     left: 50%;

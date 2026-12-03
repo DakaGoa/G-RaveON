@@ -704,8 +704,11 @@ fn Hero(theme: RwSignal<String>) -> impl IntoView {
             </div>
             // The poster and the heartbeat open the page; this names what they start.
             // The line starts out under a low sun, whose light sits behind the words it opens with.
+            // Only on the website: the app's window is too small for it, and its glow is not missed.
             <p class="hero-journey">
-                <span class="journey-sun" aria-hidden="true"></span>
+                <Show when=move || !bridge::is_app()>
+                    <span class="journey-sun" aria-hidden="true"></span>
+                </Show>
                 "Starting point of an inner journey"
             </p>
             <div class="top-bar">
