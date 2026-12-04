@@ -17,7 +17,9 @@ self.addEventListener("fetch", (e) => {
   const req = e.request;
   if (req.method !== "GET" || new URL(req.url).origin !== self.location.origin) return;
   e.respondWith(
-    fetch(req)
+    // The page itself always asks the server (a cheap 304 when unchanged): GitHub Pages lets
+    // browsers keep it 10 minutes, which hid each new deploy for that long.
+    (req.mode === "navigate" ? fetch(req.url, { cache: "no-cache", credentials: "same-origin" }) : fetch(req))
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
