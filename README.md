@@ -111,11 +111,13 @@ cargo tauri build --bundles nsis                         # Windows installer, in
 cargo tauri android build --apk --target aarch64         # Android APK (needs NDK_HOME)
 ```
 
+The brand images are all made from the hero art, `ui/public/hero-globe.webp`: the link-preview card and the PWA icons by `python scripts/brand-images.py`, then the desktop and Android icons by `cargo tauri icon assets/app-icon.png`. The deploy runs the first; run both after changing that picture.
+
 The build leaves the APK unsigned: align and sign it with the key the installed versions use (`apksigner` and the debug keystore work for now), then upload it under the fixed name the README and the About screen link to, so `/releases/latest/download/` keeps working:
 
 ```powershell
-cp builds/G-RaveON_0.7.0_arm64.apk G-RaveON-android-arm64.apk
-gh release upload v0.7.0 G-RaveON-android-arm64.apk
+cp builds/G-RaveON_0.7.1_arm64.apk G-RaveON-android-arm64.apk
+gh release upload v0.7.1 G-RaveON-android-arm64.apk
 ```
 
 The website deploys to GitHub Pages through `.github/workflows/scan-and-deploy.yml` every 12h. Turn on Pages with "GitHub Actions" as the source.

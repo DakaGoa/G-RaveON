@@ -155,7 +155,7 @@ def page(event, url):
 <meta name="twitter:description" content="{esc(description(event))}" />
 <meta name="twitter:image" content="{esc(share)}" />
 <meta name="theme-color" content="#000000" />
-<link rel="icon" href="{SITE}/icon.svg" type="image/svg+xml" />
+<link rel="icon" href="{SITE}/pwa/512x512.png" type="image/png" />
 <script type="application/ld+json">{ld}</script>
 <style>{STYLE}</style>
 </head>

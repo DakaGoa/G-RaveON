@@ -41,6 +41,10 @@ jobs:
         env:
           TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
           SKIDDLE_API_KEY: ${{ secrets.SKIDDLE_API_KEY }}
+      # Made from the hero art, so a new picture there is a new link-preview card; trunk copies it
+      # into the site on the build below.
+      - name: Brand images
+        run: python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pillow==13.0.0 && python3 scripts/brand-images.py
       - name: Build website
         working-directory: ui
         run: trunk build --release --public-url ./
