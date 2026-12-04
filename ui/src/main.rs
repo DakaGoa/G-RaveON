@@ -1062,7 +1062,8 @@ fn Browse(kind: Kind) -> impl IntoView {
                 }
             >
                 <div class="grid" class:fest={kind == Kind::Festival}>
-                    <For each=page key=|e| e.id.clone() let:e>
+                    // Id plus what the card shows, so an admin edit redraws its card; far cheaper than the whole event.
+                    <For each=page key=|e| (e.id.clone(), e.title.clone(), e.start.clone(), e.end.clone(), place(e), e.image.clone(), e.genres.clone(), e.fee.clone()) let:e>
                         <EventCard event=e />
                     </For>
                 </div>
@@ -1183,7 +1184,8 @@ fn EventCard(event: Event) -> impl IntoView {
                     <p class="when">{when(&event)}</p>
                     <p class="place">{place(&event)} {distance}</p>
                     <ul class="tags" aria-label="Genres">
-                        {tags(&event)
+                        {event.genres
+                            .clone()
                             .into_iter()
                             .map(|g| {
                                 let class = format!("tag f-{}", family_of(&g).to_lowercase());
@@ -1505,12 +1507,6 @@ fn fam_of(e: &Event) -> String {
         }
     }
     best.0.to_lowercase()
-}
-
-/// Up to three subgenres, or the families when no subgenre is known.
-fn tags(e: &Event) -> Vec<String> {
-    let subs: Vec<String> = e.genres.iter().filter(|g| !FAMILIES.contains(&g.as_str())).take(3).cloned().collect();
-    if subs.is_empty() { e.genres.iter().take(3).cloned().collect() } else { subs }
 }
 
 fn ago(iso: &str) -> String {

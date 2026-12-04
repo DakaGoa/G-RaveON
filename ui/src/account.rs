@@ -2,7 +2,7 @@
 //! (24-hour times) used by "Submit an event" and the admin editors, and the shared-calendar view.
 use crate::{bridge, cloud, ctx, place, when, Ctx, Dialog};
 use leptos::{prelude::*, task::spawn_local};
-use rave_core::{Event, FAMILIES, GENRES};
+use rave_core::{family_of, Event, FAMILIES, GENRES};
 use serde_json::{json, Value};
 
 #[component]
@@ -527,12 +527,45 @@ pub fn FieldsForm(f: Fields, #[prop(default = false)] contact: bool) -> impl Int
                     </div>
                 }).collect_view()}
             </div>
+            <Show when=move || genres.with(|x| x.len() > 1)>
+                <p class="hint genre-order-hint">"Shown on the event in this order:"</p>
+                <ol class="tags genre-order">
+                    <For each=move || genres.get() key=|g| g.clone() let:g>
+                        {
+                            let (a, b, c, d) = (g.clone(), g.clone(), g.clone(), g.clone());
+                            let (up, down) = (NodeRef::<leptos::html::Button>::new(), NodeRef::<leptos::html::Button>::new());
+                            // Moving the item re-inserts its node, which drops focus; give it back for keyboard users.
+                            let refocus = |r: NodeRef<leptos::html::Button>| bridge::after(0, move || if let Some(el) = r.get_untracked() { let _ = el.focus(); });
+                            view! {
+                                <li class=format!("tag f-{}", family_of(&g).to_lowercase())>
+                                    <button type="button" node_ref=up aria-label=format!("Move {g} earlier")
+                                        disabled=move || genres.with(|x| x.first() == Some(&a))
+                                        on:click=move |_| { genres.update(|x| shift(x, &b, -1)); refocus(up); }>"‹"</button>
+                                    {g.clone()}
+                                    <button type="button" node_ref=down aria-label=format!("Move {g} later")
+                                        disabled=move || genres.with(|x| x.last() == Some(&c))
+                                        on:click=move |_| { genres.update(|x| shift(x, &d, 1)); refocus(down); }>"›"</button>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ol>
+            </Show>
         </fieldset>
         {text("Event or ticket link (https://…)", f.url, false, "500")}
         <FlyerField image=f.image />
         {area("Line-up (one artist per line)", f.lineup, "2000")}
         {area("Description", f.info, "3000")}
         {contact.then(|| text("Contact for us (email or phone, never shown publicly)", f.contact, false, "200"))}
+    }
+}
+
+/// Moves genre `g` one place earlier (-1) or later (1); a no-op at either end.
+fn shift(list: &mut [String], g: &str, by: isize) {
+    if let Some(i) = list.iter().position(|y| y == g) {
+        if let Some(j) = i.checked_add_signed(by).filter(|&j| j < list.len()) {
+            list.swap(i, j);
+        }
     }
 }
 
