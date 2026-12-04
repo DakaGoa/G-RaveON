@@ -1210,6 +1210,9 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
   .om-side { mix-blend-mode: normal; }
   .om-side > img { animation: none; filter: saturate(1.35) brightness(1.5); }
   .spine-art { animation: none; }
+  /* A 30-46px blur over a full-screen flyer is a full-page filter pass every frame while the
+     banner or the event page opens; the flyer already sits on the panel's dark fill. */
+  .promo-bg, .poster-bg { display: none; }
 }
 
 /* The neural spine: the brain hangs under the heartbeat at the top of the page, and its stem of
