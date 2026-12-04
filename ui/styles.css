@@ -1335,9 +1335,10 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
   /* A solid edge under the card makes it a thick tile; a dark contact shadow, then a wide one in
      the card's colour, because on the black page only a coloured shadow shows. */
   --depth:
-    0 10px 0 color-mix(in oklab, var(--c) 62%, #000),
-    0 20px 14px -4px rgb(0 0 0 / 0.95),
-    0 44px 80px -16px color-mix(in oklab, var(--c) 55%, transparent);
+    0 14px 0 color-mix(in oklab, var(--c) 62%, #000),
+    0 24px 16px -4px rgb(0 0 0 / 0.95),
+    0 44px 80px -16px color-mix(in oklab, var(--c) 55%, transparent),
+    0 90px 60px -50px color-mix(in oklab, var(--c) 70%, transparent);
   position: relative;
   z-index: 1;
   translate: 0 -10px;
@@ -1360,7 +1361,7 @@ span.status { justify-self: start; padding: 1px 9px; border-radius: 999px; font-
 /* Where it spans two columns there is room to come forward without spilling off a phone screen. */
 @media (min-width: 760px) {
   /* Leaning back at the top so its lower edge comes out towards the viewer. */
-  .grid .tile.featured { scale: 1.02; transform: perspective(1600px) rotateX(3deg); transform-origin: 50% 100%; }
+  .grid .tile.featured { scale: 1.02; transform: perspective(1400px) rotateX(5deg); transform-origin: 50% 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="on"]) .grid .tile.featured { animation: none; }
