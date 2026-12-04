@@ -1062,7 +1062,7 @@ fn Browse(kind: Kind) -> impl IntoView {
                 }
             >
                 <div class="grid" class:fest={kind == Kind::Festival}>
-                    <For each=page key=|e| serde_json::to_string(e).unwrap_or_default() let:e>
+                    <For each=page key=|e| e.id.clone() let:e>
                         <EventCard event=e />
                     </For>
                 </div>
