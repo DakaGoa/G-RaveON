@@ -198,6 +198,10 @@ fn main() {
         }
     }));
     bridge::apply_motion();
+    // Lets the stylesheet keep website-only effects (bigger glows) out of the apps' WebViews.
+    if let Some(root) = bridge::is_app().then(|| web_sys::window()?.document()?.document_element()).flatten() {
+        let _ = root.set_attribute("data-app", "");
+    }
     music::watch();
     leptos::mount::mount_to_body(App);
 }
