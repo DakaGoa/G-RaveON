@@ -420,8 +420,10 @@ impl Fields {
         m.insert("kind".into(), json!(if self.kind.get_untracked() == "Festival" { "Festival" } else { "Party" }));
         let image = self.image.get_untracked();
         m.insert("image".into(), if image.trim().is_empty() { Value::Null } else { json!(image.trim()) });
-        // The video is set from the event page, not this form: keep it when other details are saved.
+        // The video and the track are set from the event page, not this form: keep them when other
+        // details are saved.
         m.insert("video".into(), json!(e.video));
+        m.insert("track".into(), json!(e.track));
         Ok(Value::Object(m))
     }
 }

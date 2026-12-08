@@ -908,6 +908,8 @@ a.hero-pic:hover, a.hero-pic:focus-visible { opacity: 1; border-color: var(--mut
 .sheet .video-frame iframe,
 .sheet .video-frame video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .sheet .video-admin { display: grid; gap: 10px; }
+/* The admin's MP3 plays as the page opens, with its controls right under the flyer. */
+.sheet .track audio { display: block; width: 100%; }
 .sheet .video-admin .field { max-width: 34rem; }
 .sheet .video-admin .actions { padding: 0; }
 .sheet .video-admin .upload { justify-self: start; }

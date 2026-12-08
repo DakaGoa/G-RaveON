@@ -54,6 +54,10 @@ pub struct Event {
     /// the map. Comes from an admin override, never from a source.
     #[serde(default)]
     pub video: String,
+    /// An MP3 the admin gave this event's page; it plays when the page opens. An admin
+    /// override, never a source.
+    #[serde(default)]
+    pub track: String,
 }
 
 /// Bump when `Event` gains fields, so scanners refetch details instead of reusing old events.
@@ -348,6 +352,7 @@ pub fn community_event(r: &serde_json::Value) -> Option<Event> {
         fee: clip(&s("fee"), 120),
         cancelled: false,
         video: String::new(),
+        track: String::new(),
     })
 }
 
@@ -434,6 +439,7 @@ mod tests {
             fee: String::new(),
             cancelled: false,
             video: String::new(),
+            track: String::new(),
         };
         let previous = vec![ev("urbanbug", "a", "2026-12-05"), ev("goabase", "b", "2026-12-05")];
         let mut ok = std::collections::HashSet::new();
@@ -502,6 +508,8 @@ mod tests {
         assert_eq!((edited.title.as_str(), edited.start.as_str()), ("Night (moved)", "2027-01-03T23:00"));
         assert_eq!((edited.id.as_str(), edited.source.as_str(), edited.url.as_str()), ("community:3", "community", ""));
         assert_eq!(apply_edit(&e, &serde_json::json!({ "start": 5 })), e); // a broken edit leaves the event alone
+        let track = serde_json::json!({ "track": "https://x.org/a.mp3" });
+        assert_eq!(apply_edit(&e, &track).track, "https://x.org/a.mp3"); // the admin's MP3 reaches the page
     }
 
     #[test]

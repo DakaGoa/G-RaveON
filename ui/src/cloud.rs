@@ -821,6 +821,45 @@ pub async fn upload_event_video(ctx: Ctx, file: web_sys::File) -> Result<String,
     Err("This site has no storage for videos yet: create a public `videos` bucket in Supabase (MP4, WebM and MOV) to take them. For now, paste a YouTube or video link instead.".into())
 }
 
+const TRACK_MAX_BYTES: f64 = 15.0 * 1024.0 * 1024.0;
+
+/// Uploads an MP3 for the signed-in admin into the public `audio` bucket (or `flyers` when the
+/// project has no `audio` bucket yet), into the uploader's own folder, and returns its link.
+pub async fn upload_event_track(ctx: Ctx, file: web_sys::File) -> Result<String, String> {
+    let Some(s) = fresh(ctx).await else { return Err("Sign in to upload a track.".into()) };
+    // Android's picker often reports no type at all, so the file name decides too.
+    let kind = file.type_();
+    if !file.name().to_lowercase().ends_with(".mp3") && kind != "audio/mpeg" && kind != "audio/mp3" {
+        return Err("Choose an MP3 file.".into());
+    }
+    if file.size() > TRACK_MAX_BYTES {
+        return Err("This track is larger than 15 MB. Choose a shorter one.".into());
+    }
+    let path = format!("{}/{}-{}.mp3", s.user_id, bridge::now_ms() as u64, (js_sys::Math::random() * 1e9) as u64);
+    // Sent whatever the picker claimed, so the stored object is served as playable audio.
+    let headers = [("apikey", SUPABASE_KEY.to_string()), ("Authorization", format!("Bearer {}", s.access_token)), ("Content-Type", "audio/mpeg".to_string())];
+    for bucket in ["audio", "flyers"] {
+        let body = file.clone().into();
+        match bridge::http("POST", &format!("{SUPABASE_URL}/storage/v1/object/{bucket}/{path}"), &headers, Some(&body)).await {
+            Ok((200..=299, _)) => return Ok(format!("{SUPABASE_URL}/storage/v1/object/public/{bucket}/{path}")),
+            Ok((_, text)) => {
+                let text = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(str::to_string));
+                // A bucket that does not exist yet, or one that will not take an MP3, is worth
+                // skipping; any other refusal stands.
+                if text
+                    .as_deref()
+                    .is_some_and(|m| m.contains("Bucket not found") || m.contains("is not supported"))
+                {
+                    continue;
+                }
+                return Err(text.map(|m| format!("The upload failed: {m}")).unwrap_or_else(|| "The upload failed. Try again.".into()));
+            }
+            Err(_) => return Err("No connection. Try again when you're online.".into()),
+        }
+    }
+    Err("No bucket here takes MP3s yet. In Supabase → Storage create a public bucket named `audio` that allows audio/mpeg, then upload again (or paste a link to the MP3).".into())
+}
+
 /// All admin edits (public data: they are applied for everyone).
 pub async fn edits() -> Vec<Edit> {
     call("GET", "/rest/v1/event_overrides?select=event_id,data,hidden,updated_at&order=updated_at.desc", None, None, None)

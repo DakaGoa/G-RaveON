@@ -361,12 +361,13 @@ pub fn apply_theme(theme: &str) {
 const MOTION_KEY: &str = "graveon.motion.v1";
 
 /// Phones with "Remove animations" turned on report reduced motion, which stops the hero and the
-/// glowing cards. The Settings switch can override that; without a choice the system wins.
+/// glowing cards. The Settings switch can override that; without a choice the system wins. The phone
+/// app starts with animations off: its WebView repaints every animated layer on the CPU.
 pub fn motion_on() -> bool {
     match load_json::<String>(MOTION_KEY).as_deref() {
         Some("on") => true,
         Some("off") => false,
-        _ => !reduced_motion(),
+        _ => !reduced_motion() && (wide_screen() || !is_app()),
     }
 }
 
@@ -382,6 +383,10 @@ pub fn apply_motion() {
     match load_json::<String>(MOTION_KEY).as_deref() {
         Some(v @ ("on" | "off")) => {
             let _ = root.set_attribute("data-motion", v);
+        }
+        // No choice saved: leave the stylesheet to it, except in the app on a phone.
+        _ if is_app() && !wide_screen() => {
+            let _ = root.set_attribute("data-motion", "off");
         }
         _ => {
             let _ = root.remove_attribute("data-motion");

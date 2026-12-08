@@ -493,6 +493,7 @@ fn ld_event(d: &Value, source: &str, page: &Page) -> Option<Event> {
         source: source.into(),
         cancelled: false,
         video: String::new(),
+        track: String::new(),
         modified: page.lastmod.clone(),
         venue: decode_entities(&join_nonempty(&[s(&place["name"]), street])),
         lat: num(&place["geo"]["latitude"]),
@@ -828,6 +829,7 @@ async fn goabase(http: &Client, prev: &[Event]) -> Res<Vec<Event>> {
                 source: "goabase".into(),
                 cancelled: false,
                 video: String::new(),
+                track: String::new(),
                 // Empty on a failed detail call, so the next scan retries it.
                 modified: if detail.is_ok() { modified } else { String::new() },
                 venue: clip(&venue, 200),
@@ -922,6 +924,7 @@ fn tm_event(e: &Value) -> Option<Event> {
         source: "ticketmaster".into(),
         cancelled: false,
         video: String::new(),
+        track: String::new(),
         modified: String::new(),
         venue: join_nonempty(&[s(&venue["name"]), s(&venue["address"]["line1"])]),
         lat: num(&venue["location"]["latitude"]),
@@ -1015,6 +1018,7 @@ fn skiddle_event(e: &Value, festival: bool) -> Option<Event> {
         fee: clip(&s(&e["entryprice"]), 120),
         cancelled: false,
         video: String::new(),
+        track: String::new(),
         start,
     })
 }
@@ -1248,6 +1252,7 @@ mod tests {
             fee: String::new(),
             cancelled: false,
             video: String::new(),
+            track: String::new(),
         };
         let mut oc = ev("onlyclubbing", "a", "GOA EXPERIENCE 41 — BACK TO THE ROOTS!", "Beograd", "2026-12-05");
         oc.fee = "2000 RSD".into();

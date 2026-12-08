@@ -218,6 +218,60 @@ pub fn EventSheet(event: Event) -> impl IntoView {
             video_busy.set(false);
         });
     });
+    // Admin only: an MP3 for this page, which starts playing as soon as anyone opens it.
+    let track = RwSignal::new(event.track.clone());
+    let track_busy = RwSignal::new(false);
+    let track_msg = RwSignal::new(None::<String>);
+    let pick_track = move |ev: leptos::ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        let Some(file) = input.files().and_then(|l| l.get(0)) else { return };
+        input.set_value(""); // so picking the same file again still uploads
+        track_busy.set(true);
+        track_msg.set(None);
+        spawn_local(async move {
+            match cloud::upload_event_track(ctx, file).await {
+                Ok(url) => {
+                    track.set(url);
+                    track_msg.set(Some("Uploaded. Save the track to put it on this page.".into()));
+                }
+                Err(e) => track_msg.set(Some(e)),
+            }
+            track_busy.set(false);
+        });
+    };
+    let track_for_save = event.id.clone();
+    let save_track = Callback::new(move |_: ()| {
+        let link = track.get_untracked().trim().to_string();
+        let id = track_for_save.clone();
+        track_busy.set(true);
+        spawn_local(async move {
+            // Only the track changes: keep whatever else the admin has set on this event.
+            let (mut data, hidden) = match cloud::edits().await.into_iter().find(|e| e.event_id == id) {
+                Some(e) if e.data.is_object() => (e.data, e.hidden),
+                Some(e) => (serde_json::json!({}), e.hidden),
+                None => (serde_json::json!({}), false),
+            };
+            let removed = link.is_empty();
+            if let Some(fields) = data.as_object_mut() {
+                if removed {
+                    fields.remove("track");
+                } else {
+                    fields.insert("track".into(), serde_json::json!(link));
+                }
+            }
+            match cloud::save_override(ctx, &id, data, hidden).await {
+                Ok(()) => {
+                    ctx.toast.set(Some(
+                        if removed { "Track removed." } else { "Track saved: it plays when this event opens." }.into(),
+                    ));
+                    ctx.refresh.update(|n| *n += 1);
+                    track_msg.set(None);
+                }
+                Err(e) => track_msg.set(Some(e.to_string())),
+            }
+            track_busy.set(false);
+        });
+    });
     let e = event.clone();
     view! {
         <div class="sheet-backdrop" on:click=move |_| bridge::close_event()>
@@ -271,6 +325,14 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                         </div>
                     </div>
                 </div>
+                {(!e.track.trim().is_empty()).then(|| {
+                    let src = e.track.clone();
+                    view! {
+                        <section class="track">
+                            <audio src=src autoplay=true controls=true preload="auto"></audio>
+                        </section>
+                    }
+                })}
                 <Show when=move || !weather.with(Vec::is_empty)>
                     <section class="weather">
                         <h3>"Weather"</h3>
@@ -383,6 +445,40 @@ pub fn EventSheet(event: Event) -> impl IntoView {
                                 {move || video_msg.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
                             </div>
                         </Show>
+                    </section>
+                </Show>
+                <Show when=move || ctx.is_admin.get()>
+                    <section class="video-admin">
+                        <h3>"MP3 track"</h3>
+                        <p class="hint">
+                            "Admin only. Paste an MP3 link or upload a track: it starts playing when anyone opens this event. Empty means no track."
+                        </p>
+                        <label class="field">
+                            <span>"Track link"</span>
+                            <input
+                                type="text"
+                                placeholder="https://…/track.mp3"
+                                prop:value=move || track.get()
+                                on:input=move |ev| track.set(event_target_value(&ev))
+                            />
+                        </label>
+                        <label class="ghost upload" class:busy=move || track_busy.get()>
+                            {move || if track_busy.get() { "Uploading…" } else { "Upload MP3" }}
+                            <input
+                                type="file"
+                                class="sr-only"
+                                accept="audio/mpeg,.mp3"
+                                disabled=move || track_busy.get()
+                                on:change=pick_track
+                            />
+                        </label>
+                        <p class="hint">"MP3, up to 15 MB. Uploading fills in the link above; save to publish it."</p>
+                        <div class="actions">
+                            <button class="button" disabled=move || track_busy.get() on:click=move |_| save_track.run(())>
+                                {move || if track_busy.get() { "Saving…" } else { "Save track" }}
+                            </button>
+                        </div>
+                        {move || track_msg.get().map(|m| view! { <p class="form-msg" role="status">{m}</p> })}
                     </section>
                 </Show>
                 <section class="map">
